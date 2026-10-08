@@ -44,11 +44,11 @@
         <!-- Set by the JaCoCo agent in the coverage profile, empty otherwise (see maven-surefire-plugin) -->
         <argLine/>
         <!-- Modules the tests, compiled into the module and run in it, read beyond what the module does: the
-             management API of the JDK, which measures what a capture allocates, and - once run - the modules the
-             module path then holds as providers of the APIs the module uses: Log4j for SLF4J, capturing the lines
-             logged, and RESTEasy for Jakarta REST, serving the resources of the container tests from its mock
-             package, which it does not export -->
-        <module.test.modules>java.management,jdk.management</module.test.modules>
+             management API of the JDK, which measures what a capture allocates, its HTTP server, which serves the
+             calls the client tests make, and - once run - the modules the module path then holds as providers of
+             the APIs the module uses: Log4j for SLF4J, capturing the lines logged, and RESTEasy for Jakarta REST,
+             serving the resources of the container tests from its mock package, which it does not export -->
+        <module.test.modules>java.management,jdk.management,jdk.httpserver</module.test.modules>
         <module.test.reads>com.chavaillaz.jakarta.rs=${module.test.modules}</module.test.reads>
         <module.test.run.reads>${module.test.reads},org.apache.logging.log4j,org.apache.logging.log4j.core,org.jboss.resteasy.core,org.jboss.resteasy.spi</module.test.run.reads>
         <module.test.run.exports>org.jboss.resteasy.core/org.jboss.resteasy.mock=com.chavaillaz.jakarta.rs</module.test.run.exports>
@@ -118,6 +118,13 @@
         <dependency>
             <groupId>org.jboss.resteasy</groupId>
             <artifactId>resteasy-core</artifactId>
+            <version>7.0.7.Final</version>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.jboss.resteasy</groupId>
+            <artifactId>resteasy-client</artifactId>
             <version>7.0.7.Final</version>
             <scope>test</scope>
         </dependency>
