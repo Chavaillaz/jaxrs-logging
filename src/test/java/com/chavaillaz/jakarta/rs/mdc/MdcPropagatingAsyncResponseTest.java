@@ -3,12 +3,18 @@ package com.chavaillaz.jakarta.rs.mdc;
 import static java.util.concurrent.Executors.newSingleThreadExecutor;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.ws.rs.container.AsyncResponse;
+import jakarta.ws.rs.container.CompletionCallback;
 import jakarta.ws.rs.container.TimeoutHandler;
+import java.util.Collection;
 import java.util.Date;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -87,23 +93,23 @@ class MdcPropagatingAsyncResponseTest {
         }
 
         @Override
-        public java.util.Collection<Class<?>> register(Class<?> callback) {
-            return java.util.List.of();
+        public Collection<Class<?>> register(Class<?> callback) {
+            return List.of();
         }
 
         @Override
-        public java.util.Map<Class<?>, java.util.Collection<Class<?>>> register(Class<?> callback, Class<?>... callbacks) {
-            return java.util.Map.of();
+        public Map<Class<?>, Collection<Class<?>>> register(Class<?> callback, Class<?>... callbacks) {
+            return Map.of();
         }
 
         @Override
-        public java.util.Collection<Class<?>> register(Object callback) {
-            return java.util.List.of();
+        public Collection<Class<?>> register(Object callback) {
+            return List.of();
         }
 
         @Override
-        public java.util.Map<Class<?>, java.util.Collection<Class<?>>> register(Object callback, Object... callbacks) {
-            return java.util.Map.of();
+        public Map<Class<?>, Collection<Class<?>>> register(Object callback, Object... callbacks) {
+            return Map.of();
         }
 
     }
@@ -243,12 +249,64 @@ class MdcPropagatingAsyncResponseTest {
     @Test
     @DisplayName("Check the methods not completing the request delegate as-is")
     void checkOtherMethodsDelegate() {
-        RecordingAsyncResponse response = new RecordingAsyncResponse();
+        // Given: a response answering what a wrapper would not come up with on its own
+        Collection<Class<?>> registered = List.of(CompletionCallback.class);
+        Map<Class<?>, Collection<Class<?>>> registeredByCallback = Map.of(CompletionCallback.class, registered);
+        RecordingAsyncResponse response = new RecordingAsyncResponse() {
+
+            @Override
+            public boolean isSuspended() {
+                return false;
+            }
+
+            @Override
+            public boolean isCancelled() {
+                return true;
+            }
+
+            @Override
+            public boolean isDone() {
+                return true;
+            }
+
+            @Override
+            public boolean setTimeout(long time, TimeUnit unit) {
+                return time == 1 && unit == SECONDS;
+            }
+
+            @Override
+            public Collection<Class<?>> register(Class<?> callback) {
+                return registered;
+            }
+
+            @Override
+            public Map<Class<?>, Collection<Class<?>>> register(Class<?> callback, Class<?>... callbacks) {
+                return registeredByCallback;
+            }
+
+            @Override
+            public Collection<Class<?>> register(Object callback) {
+                return registered;
+            }
+
+            @Override
+            public Map<Class<?>, Collection<Class<?>>> register(Object callback, Object... callbacks) {
+                return registeredByCallback;
+            }
+
+        };
         AsyncResponse propagating = MdcPropagation.wrap(response);
 
-        assertTrue(propagating.isSuspended());
+        // Then: answered as the response answers, which none of them completes
+        assertFalse(propagating.isSuspended());
+        assertTrue(propagating.isCancelled());
+        assertTrue(propagating.isDone());
         assertTrue(propagating.setTimeout(1, SECONDS));
-        assertTrue(propagating.register(Object.class).isEmpty());
+        assertFalse(propagating.setTimeout(2, SECONDS));
+        assertSame(registered, propagating.register(Object.class));
+        assertSame(registeredByCallback, propagating.register(Object.class, String.class));
+        assertSame(registered, propagating.register(new Object()));
+        assertSame(registeredByCallback, propagating.register(new Object(), new Object()));
         assertNull(response.contextOnCompletion.get());
     }
 
