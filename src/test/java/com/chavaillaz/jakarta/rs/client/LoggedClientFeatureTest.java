@@ -427,7 +427,7 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
             "https://service.company.com/a?Access_Token=x&t=1      | https://service.company.com/a?Access_Token=***&t=1",
             "https://service.company.com/a?access%5Ftoken=x        | https://service.company.com/a?access%5Ftoken=***",
             "https://service.company.com/a?token&password=&x=token | https://service.company.com/a?token&password=***&x=token",
-            "https://user@[::1]:8443/a?b=c#access_token=x          | https://***@[::1]:8443/a?b=c#access_token=x",
+            "https://user@[::1]:8443/a?b=c                         | https://***@[::1]:8443/a?b=c",
             // A host name with an underscore leaves java.net.URI without any user information to report
             "https://jane:hunter2@my_service:8080/a                 | https://***@my_service:8080/a",
             "https://jane:hunter2@my_service/a?access_token=x      | https://***@my_service/a?access_token=***",
@@ -435,11 +435,22 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
             "https://service.company.com/a;jsessionid=x;v=1/b      | https://service.company.com/a;jsessionid=***;v=1/b",
             "https://service.company.com/a;access%5Ftoken=x%2Fy=z  | https://service.company.com/a;access%5Ftoken=***",
             "https://service.company.com/a;b;token=;c=1/?token=x   | https://service.company.com/a;b;token=;c=1/?token=***",
-            "https://service.company.com/token=x;v=1               | https://service.company.com/token=x;v=1",
-            "mailto:jane@company.com?password=x                    | mailto:jane@company.com?password=x"
+            "https://service.company.com/token=x;v=1               | https://service.company.com/token=x;v=1"
     })
     @DisplayName("Check a URI is logged as given, but for the credentials it carries")
     void checkLoggedUri(String uri, String expected) {
+        assertEquals(expected, feature.loggedUriOf(URI.create(uri)));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+            "https://service.company.com/a?b=c#access_token=x | https://service.company.com/a?b=c#access_token=x",
+            "mailto:jane@company.com?password=x               | mailto:jane@company.com?password=x"
+    })
+    @DisplayName("Check what no call sends is logged as given, credentials included: a fragment, an opaque URI")
+    void checkUnsentUriPartsLoggedAsGiven(String uri, String expected) {
+        // A fragment never leaves the client, and an opaque URI is no address a call is made to: neither is looked
+        // into for credentials, which this pins down as a known limitation rather than as what is wanted
         assertEquals(expected, feature.loggedUriOf(URI.create(uri)));
     }
 
