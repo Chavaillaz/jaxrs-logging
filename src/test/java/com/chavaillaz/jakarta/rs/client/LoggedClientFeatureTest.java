@@ -617,8 +617,8 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
     @DisplayName("Check the request body is logged as a separate line when activated")
     void checkRequestBodyLogged() throws Exception {
         // Given
-        feature.filter(requestContext);
         LoggedClientFeature bodyLoggingFeature = LoggedClientFeature.builder().logRequestBody().build();
+        bodyLoggingFeature.filter(requestContext);
         WriterInterceptorContext context = writerContext(properties, "Hello, world!");
 
         // When
@@ -634,8 +634,8 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
     @DisplayName("Check a body is cut at the default limit when the builder sets none")
     void checkBodyLimitedByDefault() throws Exception {
         // Given: a body larger than the default limit, which was captured whole, however large
-        feature.filter(requestContext);
         LoggedClientFeature bodyLoggingFeature = LoggedClientFeature.builder().logRequestBody().build();
+        bodyLoggingFeature.filter(requestContext);
         WriterInterceptorContext context = writerContext(properties, "a".repeat(DEFAULT_LIMIT + 100));
 
         // When
@@ -651,11 +651,11 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
     @DisplayName("Check the request body is filtered before being logged")
     void checkRequestBodyFiltered() throws Exception {
         // Given
-        feature.filter(requestContext);
         LoggedClientFeature bodyLoggingFeature = LoggedClientFeature.builder()
                 .logRequestBody()
                 .bodyFilters(SensitiveBodyFilter.class)
                 .build();
+        bodyLoggingFeature.filter(requestContext);
         WriterInterceptorContext context = writerContext(properties, "{\"secret-code\": \"1234-ABCD\"}");
 
         // When
@@ -672,11 +672,11 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
     @DisplayName("Check body filters are applied in the order they were declared on the builder")
     void checkBodyFiltersAppliedInDeclarationOrder() throws Exception {
         // Given
-        feature.filter(requestContext);
         LoggedClientFeature bodyLoggingFeature = LoggedClientFeature.builder()
                 .logRequestBody()
                 .bodyFilters(AppendA.class, AppendB.class)
                 .build();
+        bodyLoggingFeature.filter(requestContext);
         WriterInterceptorContext context = writerContext(properties, "body");
 
         // When
@@ -692,12 +692,12 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
     @DisplayName("Check filters given as instances apply after those given as classes, in the order given")
     void checkBodyFilterInstancesApplied() throws Exception {
         // Given: a configured built-in filter, whose configuration only an instance can carry
-        feature.filter(requestContext);
         LoggedClientFeature bodyLoggingFeature = LoggedClientFeature.builder()
                 .logRequestBody()
                 .bodyFilters(new JsonMaskingBodyFilter("password"), body -> body.append("B"))
                 .bodyFilters(AppendA.class)
                 .build();
+        bodyLoggingFeature.filter(requestContext);
         WriterInterceptorContext context = writerContext(properties, "{\"password\":\"hunter2\"}");
 
         // When
@@ -714,13 +714,13 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
     @DisplayName("Check a body filter failing on a call drops its body, reported on the logger of the feature")
     void checkFailingBodyFilterReportedOnFeatureLogger() throws Exception {
         // Given
-        feature.filter(requestContext);
         LoggedClientFeature bodyLoggingFeature = LoggedClientFeature.builder()
                 .logRequestBody()
                 .bodyFilters(body -> {
                     throw new IllegalStateException("Filter bug");
                 })
                 .build();
+        bodyLoggingFeature.filter(requestContext);
         WriterInterceptorContext context = writerContext(properties, "{\"password\":\"hunter2\"}");
 
         // When
@@ -785,8 +785,8 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
     @DisplayName("Check whatever was written to the request body is still logged when writing it then fails")
     void checkPartialRequestBodyLoggedOnWriteFailure() throws Exception {
         // Given
-        feature.filter(requestContext);
         LoggedClientFeature bodyLoggingFeature = LoggedClientFeature.builder().logRequestBody().build();
+        bodyLoggingFeature.filter(requestContext);
         WriterInterceptorContext context = mock(WriterInterceptorContext.class);
         AtomicReference<OutputStream> output = new AtomicReference<>(new ByteArrayOutputStream());
         doAnswer(invocation -> output.get()).when(context).getOutputStream();
@@ -874,7 +874,6 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
     @DisplayName("Check registering the feature registers the interceptor capturing bodies on its behalf")
     void checkRegistrationRegistersBodyInterceptor() throws Exception {
         // Given
-        feature.filter(requestContext);
         FeatureContext featureContext = mock(FeatureContext.class);
         LoggedClientFeature bodyLoggingFeature = LoggedClientFeature.builder().logRequestBody().logResponseBody().build();
 
@@ -882,6 +881,7 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
         boolean enabled = bodyLoggingFeature.configure(featureContext);
 
         // Then: a single client.register(...) keeps covering bodies, which the interceptor hands back
+        registered(featureContext, ClientRequestFilter.class).filter(requestContext);
         registered(featureContext, WriterInterceptor.class).aroundWriteTo(writerContext(properties, "Hello, world!"));
         registered(featureContext, ReaderInterceptor.class).aroundReadFrom(readerContext("Received content"));
         assertTrue(enabled);
@@ -1015,9 +1015,9 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
     void checkCaptureReleasedOnceLogged() throws Exception {
         // A capture holding more than memory - one spilling a large body to a temporary file - has
         // nowhere to give it back other than close()
-        feature.filter(requestContext);
         ReleasingBodyCapture capture = new ReleasingBodyCapture();
         LoggedClientFeature bodyLoggingFeature = capturingFeature(capture);
+        bodyLoggingFeature.filter(requestContext);
 
         // When
         bodyLoggingFeature.captureRequestBody(writerContext(properties, "Hello, world!"));
@@ -1032,7 +1032,6 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
     void checkCaptureReleasedWhenContentFails() throws Exception {
         // Rendering a captured body is exactly the step that fails on a payload nobody expected, which
         // is precisely when a temporary file must not be left behind
-        feature.filter(requestContext);
         ReleasingBodyCapture capture = new ReleasingBodyCapture() {
 
             @Override
@@ -1041,9 +1040,11 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
             }
 
         };
+        LoggedClientFeature bodyLoggingFeature = capturingFeature(capture);
+        bodyLoggingFeature.filter(requestContext);
 
         // When
-        assertDoesNotThrow(() -> capturingFeature(capture).captureRequestBody(writerContext(properties, "Hello, world!")));
+        assertDoesNotThrow(() -> bodyLoggingFeature.captureRequestBody(writerContext(properties, "Hello, world!")));
 
         // Then
         assertNull(listAppender.findFirstMessage("Request body"));
@@ -1054,7 +1055,6 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
     @DisplayName("Check a body too large to render with the memory available is left out without failing the call")
     void checkBodyTooLargeToRenderLeftOut() throws Exception {
         // Given: a capture whose rendering needs more memory than the heap has left
-        feature.filter(requestContext);
         ReleasingBodyCapture capture = new ReleasingBodyCapture() {
 
             @Override
@@ -1063,10 +1063,12 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
             }
 
         };
+        LoggedClientFeature bodyLoggingFeature = capturingFeature(capture);
+        bodyLoggingFeature.filter(requestContext);
 
         // When: an error escaping would be rethrown by JUnit as unrecoverable, crashing the whole test run
         try {
-            capturingFeature(capture).captureRequestBody(writerContext(properties, "Hello, world!"));
+            bodyLoggingFeature.captureRequestBody(writerContext(properties, "Hello, world!"));
         } catch (OutOfMemoryError e) {
             fail("Rendering the body failed the call", e);
         }
@@ -1082,13 +1084,14 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
     void checkCaptureReleasedWhenItCannotBeWiredIn() throws Exception {
         // The capture exists by then, holding whatever it reserved, and nothing downstream ever sees it
         // again: releasing it is only possible where it was created
-        feature.filter(requestContext);
         ReleasingBodyCapture capture = new ReleasingBodyCapture();
+        LoggedClientFeature bodyLoggingFeature = capturingFeature(capture);
+        bodyLoggingFeature.filter(requestContext);
         WriterInterceptorContext context = mock(WriterInterceptorContext.class);
         doThrow(new IllegalStateException("Cannot wrap the entity stream")).when(context).getOutputStream();
 
         // When
-        assertDoesNotThrow(() -> capturingFeature(capture).captureRequestBody(context));
+        assertDoesNotThrow(() -> bodyLoggingFeature.captureRequestBody(context));
 
         // Then: the entity was written as if nothing had been asked of it, and nothing was left held
         verify(context).proceed();
@@ -1134,7 +1137,6 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
         // Putting the capture in place is the one piece of logging work happening before proceed() rather
         // than in a finally block after it, so a failure there does not merely lose a log line: the entity
         // is never written at all and the call fails with an error having nothing to do with it
-        feature.filter(requestContext);
         ByteArrayOutputStream written = new ByteArrayOutputStream();
         LoggedClientFeature bodyLoggingFeature = LoggedClientFeature.builder()
                 .logRequestBody()
@@ -1142,6 +1144,7 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
                     throw new IllegalStateException("No room left to capture anything");
                 })
                 .build();
+        bodyLoggingFeature.filter(requestContext);
 
         // Given
         WriterInterceptorContext context = mock(WriterInterceptorContext.class);
