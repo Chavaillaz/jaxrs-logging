@@ -1738,20 +1738,22 @@ class LoggedFeatureTest extends AbstractFilterTest {
         // aroundWriteTo to consider themselves responsible for completing the same request
         setupTest(AnnotatedResource.class, "noBodyLogging");
 
-        // Given
-        PreMatchContainerRequestContext requestContext = getRequestContext();
-        ContainerResponseContextImpl responseContext = getEmptyResponseContext(requestContext);
-        loggingFilter.filter(requestContext);
-        loggingFilter.filter(requestContext, responseContext);
+        // Given: a request completed, and the next one the thread serves, alike but for its identifier
+        PreMatchContainerRequestContext first = getRequestContext();
+        loggingFilter.filter(first);
+        loggingFilter.filter(first, getEmptyResponseContext(first));
+        PreMatchContainerRequestContext next = getRequestContext();
+        loggingFilter.filter(next);
+        Map<String, String> nextEntries = MDC.getCopyOfContextMap();
 
-        // When
-        loggingFilter.logResponse(RequestState.find(requestContext), "");
+        // When: the first one is completed again, through every callback completing a request
+        loggingFilter.filter(first, getEmptyResponseContext(first));
+        new LastResponseFilter(loggingFilter).filter(first, getEmptyResponseContext(first));
+        loggingFilter.aroundWriteTo(writerContext(first, output -> output.write(OUTPUT.getBytes(UTF_8))));
 
-        // Then
-        long processedCount = listAppender.getMessages().stream()
-                .filter(event -> event.getMessage().getFormattedMessage().contains("Processed"))
-                .count();
-        assertEquals(1, processedCount);
+        // Then: logged once, and the entries of the next request left as they were
+        assertEquals(List.of("Processed POST /service with status 204"), getProcessedMessages());
+        assertEquals(nextEntries, MDC.getCopyOfContextMap());
     }
 
     @Test
