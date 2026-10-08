@@ -35,6 +35,8 @@ jobs:
 
       - name: Build
         run: mvn -B -Pcoverage verify
+        # A test hanging otherwise holds the runner until the job times out, six hours later
+        timeout-minutes: 15
 
       - name: Libraries
         # What the code is compiled with, whose types the scan below knows nothing of otherwise

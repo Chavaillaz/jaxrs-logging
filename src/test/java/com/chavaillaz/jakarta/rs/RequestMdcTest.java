@@ -6,6 +6,7 @@ import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_PARAMETERS;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_BODY;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_STATUS;
 import static java.util.concurrent.Executors.newSingleThreadExecutor;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -316,9 +317,9 @@ class RequestMdcTest {
         AtomicReference<Map<String, String>> answered = new AtomicReference<>();
         try {
             mdc.onBehalfOf(suspended, () -> seen.set(MDC.getCopyOfContextMap()));
-            worker.submit(MdcPropagation.wrap(() -> mdc.onBehalfOf(suspended, () -> propagated.set(MDC.getCopyOfContextMap())))).get();
+            worker.submit(MdcPropagation.wrap(() -> mdc.onBehalfOf(suspended, () -> propagated.set(MDC.getCopyOfContextMap())))).get(5, SECONDS);
             // And acts for it again once a worker answered the request it carries, whose status it does not hold
-            worker.submit(() -> mdc.onBehalfOf(enclosing, () -> mdc.put(RESPONSE_STATUS, "200"))).get();
+            worker.submit(() -> mdc.onBehalfOf(enclosing, () -> mdc.put(RESPONSE_STATUS, "200"))).get(5, SECONDS);
             mdc.onBehalfOf(suspended, () -> answered.set(MDC.getCopyOfContextMap()));
         } finally {
             worker.shutdown();
@@ -352,11 +353,11 @@ class RequestMdcTest {
         Map<String, String> afterWrapped;
         Map<String, String> afterGiven;
         try {
-            afterWrapped = worker.submit(MdcPropagation.wrap(task)).get();
+            afterWrapped = worker.submit(MdcPropagation.wrap(task)).get(5, SECONDS);
             afterGiven = worker.submit(() -> {
                 MDC.setContextMap(context);
                 return task.call();
-            }).get();
+            }).get(5, SECONDS);
         } finally {
             worker.shutdown();
         }
@@ -418,7 +419,7 @@ class RequestMdcTest {
         Map<String, String> insideAfter;
         try {
             outsideAfter = outside.call();
-            insideAfter = worker.submit(inside).get();
+            insideAfter = worker.submit(inside).get(5, SECONDS);
         } finally {
             worker.shutdown();
         }
@@ -464,15 +465,15 @@ class RequestMdcTest {
                 mdc.start(served);
                 mdc.put("task", "store");
                 mdc.cleanup(served);
-            }).get();
+            }).get(5, SECONDS);
             worker.submit(MdcPropagation.wrap(() -> {
                 MDC.put("task", "load");
                 mdc.onBehalfOf(request, () -> propagated.set(MDC.getCopyOfContextMap()));
-            })).get();
+            })).get(5, SECONDS);
             worker.submit(() -> {
                 MDC.put("task", "load");
                 mdc.onBehalfOf(request, () -> bare.set(MDC.getCopyOfContextMap()));
-            }).get();
+            }).get(5, SECONDS);
         } finally {
             worker.shutdown();
         }
@@ -505,12 +506,12 @@ class RequestMdcTest {
                 mdc.put(REQUEST_ID, "earlier");
                 mdc.put("tenant", "acme");
                 MDC.put("customer", "bob");
-            }).get();
+            }).get(5, SECONDS);
             after = server.submit(() -> {
                 MDC.put("client", "alice");
                 mdc.onBehalfOf(request, () -> seen.set(MDC.getCopyOfContextMap()));
                 return MDC.getCopyOfContextMap();
-            }).get();
+            }).get(5, SECONDS);
         } finally {
             server.shutdown();
         }
@@ -536,11 +537,11 @@ class RequestMdcTest {
                 mdc.start(request());
                 mdc.put(REQUEST_ID, "previous");
                 mdc.put("customer", "acme");
-            }).get();
+            }).get(5, SECONDS);
             worker.submit(() -> {
                 MDC.setContextMap(context);
                 mdc.onBehalfOf(request, () -> seen.set(MDC.getCopyOfContextMap()));
-            }).get();
+            }).get(5, SECONDS);
         } finally {
             worker.shutdown();
         }
@@ -583,7 +584,7 @@ class RequestMdcTest {
                     mdc.put(RESPONSE_STATUS, "200");
                 });
                 return new Observed(seen.get(), MDC.getCopyOfContextMap());
-            }).get();
+            }).get(5, SECONDS);
         } finally {
             worker.shutdown();
         }

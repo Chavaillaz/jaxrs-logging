@@ -53,7 +53,7 @@ class MdcPropagationTest {
         // When
         Thread thread = new Thread(task);
         thread.start();
-        thread.join();
+        assertTrue(thread.join(Duration.ofSeconds(5)));
 
         // Then
         assertEquals("abc-123", seen.get());
@@ -71,7 +71,7 @@ class MdcPropagationTest {
         // When
         Thread thread = new Thread(task);
         thread.start();
-        thread.join();
+        assertTrue(thread.join(Duration.ofSeconds(5)));
 
         // Then
         assertEquals("captured-at-wrap-time", seen.get());
@@ -93,7 +93,7 @@ class MdcPropagationTest {
             afterCompletion.set(MDC.get("request-id"));
         });
         thread.start();
-        thread.join();
+        assertTrue(thread.join(Duration.ofSeconds(5)));
 
         // Then
         assertEquals("pooled-thread-leftover", afterCompletion.get());
@@ -114,7 +114,7 @@ class MdcPropagationTest {
             checking.run();
         });
         thread.start();
-        thread.join();
+        assertTrue(thread.join(Duration.ofSeconds(5)));
 
         // Then
         assertNull(seenDuringRun.get());
@@ -133,8 +133,8 @@ class MdcPropagationTest {
         Map<String, String> during;
         Map<String, String> after;
         try {
-            during = worker.submit(task).get();
-            after = worker.submit(() -> ThreadEntries.get()).get();
+            during = worker.submit(task).get(5, SECONDS);
+            after = worker.submit(() -> ThreadEntries.get()).get(5, SECONDS);
         } finally {
             worker.shutdown();
         }
@@ -161,7 +161,7 @@ class MdcPropagationTest {
             }
         });
         thread.start();
-        thread.join();
+        assertTrue(thread.join(Duration.ofSeconds(5)));
 
         // Then
         assertEquals("abc-123", seen.get());

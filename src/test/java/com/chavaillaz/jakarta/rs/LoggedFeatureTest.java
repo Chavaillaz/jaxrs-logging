@@ -1125,7 +1125,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
                 loggingFilter.filter(requestContext, getResponseContext(requestContext));
                 assertThrows(IllegalStateException.class, () -> loggingFilter.aroundWriteTo(responseInterceptorContext));
                 return MDC.getCopyOfContextMap();
-            }).get();
+            }).get(5, SECONDS);
         } finally {
             worker.shutdown();
         }
@@ -2302,7 +2302,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
             left = worker.submit(() -> {
                 loggingFilter.filter(requestContext, responseContext);
                 return MDC.getCopyOfContextMap();
-            }).get();
+            }).get(5, SECONDS);
         } finally {
             worker.shutdown();
         }
@@ -2329,7 +2329,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
             worker.submit(() -> {
                 responseContext.setStatus(403);
                 new LastResponseFilter(loggingFilter).filter(requestContext, responseContext);
-            }).get();
+            }).get(5, SECONDS);
         } finally {
             worker.shutdown();
         }
@@ -2544,7 +2544,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
 
         // When
         try {
-            worker.submit(() -> loggingFilter.filter(requestContext, responseContext)).get();
+            worker.submit(() -> loggingFilter.filter(requestContext, responseContext)).get(5, SECONDS);
         } finally {
             worker.shutdown();
         }

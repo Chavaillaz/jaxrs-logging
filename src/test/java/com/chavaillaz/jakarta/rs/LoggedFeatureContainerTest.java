@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 import jakarta.annotation.Priority;
@@ -93,6 +94,7 @@ import org.jboss.resteasy.spi.ResteasyProviderFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -112,8 +114,13 @@ import com.chavaillaz.jakarta.rs.mdc.MdcPropagation;
  * What only a container shows is what it actually hands a provider - which contexts it injects, which
  * callbacks it invokes and in which order, which property map they share. A provider depending on
  * anything beyond the JAX-RS contract passes every test built on mocks, and fails here.
+ * <p>
+ * The dispatcher waits for a suspended response to be resumed without any bound: a test whose response never is fails
+ * once timed out, on a thread of its own as nothing says that wait gives in to an interruption, rather than hanging
+ * the whole run.
  */
 @DisplayName("Feature in a container")
+@Timeout(value = 10, threadMode = SEPARATE_THREAD)
 class LoggedFeatureContainerTest extends AbstractFilterTest {
 
     Dispatcher dispatcher;
