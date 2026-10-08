@@ -182,25 +182,34 @@ class MdcPropagatingAsyncResponseTest {
 
     @Test
     @DisplayName("Check a timeout handler is invoked with the context and with the wrapped response")
-    void checkTimeoutHandlerCarriesContext() {
-        // Given: the container invokes the handler on a timer thread, with the response it owns, so
-        // without wrapping it a timeout would complete the request with no context at all
-        MDC.put("request-id", "abc-123");
-        RecordingAsyncResponse response = new RecordingAsyncResponse();
-        AsyncResponse propagating = MdcPropagation.wrap(response);
-        AtomicReference<String> contextInHandler = new AtomicReference<>();
-        propagating.setTimeoutHandler(timedOut -> {
-            contextInHandler.set(MDC.get("request-id"));
-            timedOut.resume("timeout");
-        });
-        MDC.clear();
+    void checkTimeoutHandlerCarriesContext() throws Exception {
+        ExecutorService pool = newSingleThreadExecutor();
+        try {
+            // Given: the container invokes the handler on a timer thread, with the response it owns, so
+            // without wrapping it a timeout would complete the request with no context at all
+            MDC.put("request-id", "abc-123");
+            RecordingAsyncResponse response = new RecordingAsyncResponse();
+            AsyncResponse propagating = MdcPropagation.wrap(response);
+            AtomicReference<String> contextInHandler = new AtomicReference<>();
+            propagating.setTimeoutHandler(timedOut -> {
+                contextInHandler.set(MDC.get("request-id"));
+                // Completed from a thread that knows nothing about the request, where only the wrapped response
+                // brings the context along
+                pool.execute(() -> timedOut.resume("timeout"));
+            });
+            MDC.clear();
 
-        // When: the container times the request out
-        response.timeoutHandler.handleTimeout(response);
+            // When: the container times the request out
+            response.timeoutHandler.handleTimeout(response);
 
-        // Then
-        assertEquals("abc-123", contextInHandler.get());
-        assertEquals("abc-123", response.contextOnCompletion.get());
+            // Then
+            pool.shutdown();
+            assertTrue(pool.awaitTermination(5, SECONDS));
+            assertEquals("abc-123", contextInHandler.get());
+            assertEquals("abc-123", response.contextOnCompletion.get());
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
