@@ -11,7 +11,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -194,10 +193,13 @@ class MethodResolverTest extends AbstractFilterTest {
         // When
         MethodConfiguration configuration = assertDoesNotThrow(() -> resolver.resolve(resourceInfo));
 
-        // Then
+        // Then: the method logs no body, and the report says what to fix, on the logger of the feature
         assertSame(LoggedBodyConfiguration.NONE, configuration.requestBody());
         assertSame(LoggedBodyConfiguration.NONE, configuration.responseBody());
-        assertThrows(IllegalArgumentException.class, () -> new LoggedBodyConfiguration(Set.of(LOG), -2, List.of()));
+        LogEvent report = listAppender.findFirstMessage("Unable to resolve the body logging configuration of");
+        assertNotNull(report);
+        assertEquals(LoggedFeature.class.getName(), report.getLoggerName());
+        assertTrue(report.getThrown().getMessage().contains("Limit must be -1 (no limit) or a number of bytes"));
     }
 
     @Test
