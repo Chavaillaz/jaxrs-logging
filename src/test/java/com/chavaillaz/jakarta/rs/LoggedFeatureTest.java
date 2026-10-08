@@ -17,6 +17,7 @@ import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_BODY;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_STATUS;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.HEADER;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.QUERY;
+import static com.chavaillaz.jakarta.rs.capture.BoundedBodyCapture.FILTERING_FAILURE_MARKER;
 import static com.chavaillaz.jakarta.rs.internal.BodyCapturer.FILTER_FAILURE;
 import static com.chavaillaz.jakarta.rs.internal.BodyCapturer.MEMORY_FAILURE;
 import static com.chavaillaz.jakarta.rs.internal.Sanitizer.REQUEST_ID_MAX_LENGTH;
@@ -1769,11 +1770,13 @@ class LoggedFeatureTest extends AbstractFilterTest {
         // When: a bug in a filter must not turn a perfectly good response into a 500
         assertDoesNotThrow(() -> loggingFilter.aroundWriteTo(responseInterceptorContext));
 
-        // Then: the response is still logged, without the payload the filter failed to redact,
-        // and the request is still completed (MDC cleaned up)
+        // Then: the response is still logged, the payload the filter failed to redact dropped from the line and
+        // from MDC alike, and the request is still completed (MDC cleaned up)
         LogEvent event = listAppender.findFirstMessage("Processed");
         assertNotNull(event);
         assertFalse(event.getMessage().getFormattedMessage().contains("1234-ABCD"));
+        assertTrue(event.getMessage().getFormattedMessage().endsWith(LF + FILTERING_FAILURE_MARKER));
+        assertEquals(FILTERING_FAILURE_MARKER, getMdcLogged(RESPONSE_BODY));
         assertNull(MDC.get(getMdcField(REQUEST_ID)));
         // The failure being reported on the logger of the feature, as everything it logs
         LogEvent report = listAppender.findFirstMessage(FILTER_FAILURE);
