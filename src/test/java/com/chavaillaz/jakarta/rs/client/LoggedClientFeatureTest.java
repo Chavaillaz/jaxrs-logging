@@ -17,7 +17,6 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -484,7 +483,8 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
         assertEquals(1, listAppender.getMessages().stream()
                 .filter(e -> e.getMessage().getFormattedMessage().startsWith("Called"))
                 .count());
-        assertNotEquals(-1, message.indexOf("status 200"));
+        assertTrue(message.matches("Called POST https://service\\.company\\.com/article with status 200 in \\d+ms"),
+                message);
     }
 
     @Test
@@ -499,10 +499,11 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
         // When
         feature.filter(requestContext, responseContext);
 
-        // Then
+        // Then: timed from the response filter, as nothing recorded when the request was sent
         LogEvent event = listAppender.findFirstMessage("Called");
         assertNotNull(event);
-        assertTrue(event.getMessage().getFormattedMessage().contains("status 503"));
+        assertEquals("Called POST https://service.company.com/article with status 503 in 0ms",
+                event.getMessage().getFormattedMessage());
     }
 
     @ParameterizedTest(name = "status {0} logged at {1}")
