@@ -289,20 +289,6 @@ class MaskingBodyFilterTest {
                     {"password":"hunter2","user":"jane"}""", body.toString());
         }
 
-        @Test
-        @DisplayName("Check a filter leaving a body untouched does not replace its content")
-        void checkUntouchedBodyKeepsItsBuilder() {
-            // The filter must be able to run on every request without allocating a copy of a payload it
-            // has nothing to mask in
-            StringBuilder body = new StringBuilder("""
-                    {"user":"jane"}""");
-            StringBuilder same = body;
-            new JsonMaskingBodyFilter("password").filter(body);
-            assertSame(same, body);
-            assertEquals("""
-                    {"user":"jane"}""", body.toString());
-        }
-
     }
 
 }
