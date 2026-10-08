@@ -568,16 +568,37 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
     }
 
     @Test
-    @DisplayName("Check the request body is not captured when request body logging is not activated")
+    @DisplayName("Check the request body is still written, but not captured, when request body logging is not activated")
     void checkRequestBodyNotCapturedByDefault() throws Exception {
-        // Given
+        // Given: an entity going through the interceptor the feature registers, as that of every call does
+        ByteArrayOutputStream written = new ByteArrayOutputStream();
         WriterInterceptorContext context = mock(WriterInterceptorContext.class);
+        doReturn(written).when(context).getOutputStream();
+        doAnswer(invocation -> {
+            context.getOutputStream().write("Hello, world!".getBytes(UTF_8));
+            return null;
+        }).when(context).proceed();
 
         // When
         feature.captureRequestBody(context);
 
         // Then
+        assertEquals("Hello, world!", written.toString(UTF_8));
         assertNull(listAppender.findFirstMessage("Request body"));
+    }
+
+    @Test
+    @DisplayName("Check the response body is still read, but not captured, when response body logging is not activated")
+    void checkResponseBodyNotCapturedByDefault() throws Exception {
+        // Given
+        ReaderInterceptorContext context = readerContext("Received content");
+
+        // When
+        Object result = feature.captureResponseBody(context);
+
+        // Then
+        assertEquals("read", result);
+        assertNull(listAppender.findFirstMessage("Response body"));
     }
 
     @Test

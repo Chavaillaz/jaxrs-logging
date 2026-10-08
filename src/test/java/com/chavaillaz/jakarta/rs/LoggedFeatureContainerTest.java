@@ -20,6 +20,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.MINUTES;
 import static org.apache.commons.lang3.StringUtils.LF;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -134,6 +135,7 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         dispatcher.getRegistry().addPerRequestResource(ConcreteResource.class);
         dispatcher.getRegistry().addPerRequestResource(UploadResource.class);
         dispatcher.getRegistry().addPerRequestResource(SecretResource.class);
+        dispatcher.getRegistry().addPerRequestResource(DirectionResource.class);
     }
 
     /**
@@ -202,6 +204,36 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         assertEquals(200, response.getStatus());
         assertEquals("Received POST /article" + LF + "hello", received().getMessage().getFormattedMessage());
         assertTrue(processed().getMessage().getFormattedMessage().endsWith(LF + "created hello"));
+    }
+
+    @Test
+    @DisplayName("Check the response of a method logging the body of its requests alone is written whole")
+    void checkResponseWrittenWhenRequestBodyLoggedAlone() throws Exception {
+        // When: the response goes through the interceptor capturing bodies, which captures none of it
+        MockHttpResponse response = invoke(MockHttpRequest.post("/directions/request")
+                .contentType(TEXT_PLAIN)
+                .content("hello".getBytes(UTF_8)));
+
+        // Then
+        assertEquals(200, response.getStatus());
+        assertEquals("request hello", response.getContentAsString());
+        assertEquals("Received POST /directions/request" + LF + "hello", received().getMessage().getFormattedMessage());
+        assertFalse(processed().getMessage().getFormattedMessage().contains(LF));
+    }
+
+    @Test
+    @DisplayName("Check the request of a method logging the body of its responses alone is read whole")
+    void checkRequestReadWhenResponseBodyLoggedAlone() throws Exception {
+        // When: the request goes through the interceptor capturing bodies, which captures none of it
+        MockHttpResponse response = invoke(MockHttpRequest.post("/directions/response")
+                .contentType(TEXT_PLAIN)
+                .content("hello".getBytes(UTF_8)));
+
+        // Then
+        assertEquals(200, response.getStatus());
+        assertEquals("response hello", response.getContentAsString());
+        assertNull(listAppender.findFirstMessage("Received"));
+        assertTrue(processed().getMessage().getFormattedMessage().endsWith(LF + "response hello"));
     }
 
     @Test
@@ -1058,6 +1090,33 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         @POST
         public String create(String secret) {
             return secret;
+        }
+
+    }
+
+    /**
+     * Logs the body of a single direction, the entity of the other one going through the interceptor capturing
+     * bodies all the same.
+     */
+    @Path("/directions")
+    public static class DirectionResource {
+
+        @POST
+        @Path("/request")
+        @Consumes(TEXT_PLAIN)
+        @Produces(TEXT_PLAIN)
+        @LoggedBody(value = LOG, directions = REQUEST)
+        public String request(String body) {
+            return "request " + body;
+        }
+
+        @POST
+        @Path("/response")
+        @Consumes(TEXT_PLAIN)
+        @Produces(TEXT_PLAIN)
+        @LoggedBody(value = LOG, directions = RESPONSE)
+        public String response(String body) {
+            return "response " + body;
         }
 
     }
