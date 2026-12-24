@@ -13,6 +13,7 @@ import static jakarta.ws.rs.RuntimeType.SERVER;
 import static java.lang.String.valueOf;
 import static java.util.Objects.requireNonNullElse;
 import static org.apache.commons.lang3.StringUtils.EMPTY;
+import static org.apache.commons.lang3.StringUtils.abbreviate;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
 import jakarta.ws.rs.ConstrainedTo;
@@ -58,6 +59,12 @@ import com.chavaillaz.jakarta.rs.internal.LoggingGuard;
  */
 @ConstrainedTo(SERVER)
 final class MethodFilter implements ContainerRequestFilter, ContainerResponseFilter, ReaderInterceptor, WriterInterceptor {
+
+    /**
+     * Maximum length of the failure logged for a response that could not be written, as the message of an exception
+     * can be large: the one Jackson throws for a cyclic entity lists up to a thousand references.
+     */
+    private static final int FAILURE_MAX_LENGTH = 1_000;
 
     private final LoggedFeature feature;
     private final MethodConfiguration method;
@@ -346,12 +353,16 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
      * {@inheritDoc}
      * <p>
      * Completes the request once its entity is written, or failed to be, so it is logged either way and its MDC
-     * entries do not stay on a pooled thread.
+     * entries do not stay on a pooled thread. The failure goes on to the runtime, which may answer it through the
+     * filters again: the request, completed already, stays logged as it was.
      */
     @Override
     public void aroundWriteTo(WriterInterceptorContext context) throws IOException, WebApplicationException {
         try {
             context.proceed();
+        } catch (Throwable e) {
+            safely(() -> describeFailure(context, e));
+            throw e;
         } finally {
             safely(() -> {
                 RequestState state = handledState(context);
@@ -359,6 +370,31 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
                     getSetup().mdc().onBehalfOf(state, () -> logResponseWithBody(state));
                 }
             });
+        }
+    }
+
+    /**
+     * Describes a response that failed to be written: the request is logged with the failure, and with the status
+     * it is answered with by default - the one a {@link WebApplicationException} carries, {@code 500} otherwise -
+     * rather than the one the resource method chose. What the client gets is not known here: an error response, to
+     * which an {@code ExceptionMapper} may give another status, or a response cut short once part of it was sent.
+     *
+     * @param context The context of the entity being written
+     * @param failure What writing it failed with
+     */
+    private void describeFailure(WriterInterceptorContext context, Throwable failure) {
+        RequestState state = handledState(context);
+        if (state == null || state.isCompleted()) {
+            return;
+        }
+        // An exception that went through Java serialization, thrown over RMI for instance, comes without its response
+        int status = failure instanceof WebApplicationException e && e.getResponse() != null ? e.getResponse().getStatus() : 500;
+        state.setStatus(status);
+        Setup setup = getSetup();
+        setup.mdc().onBehalfOf(state, () -> setup.mdc().put(RESPONSE_STATUS, valueOf(status)));
+        // Nothing failed below 400: the exception carries the response to send, as RESTEasy answers a range of a file
+        if (status >= 400) {
+            state.setFailure(abbreviate(sanitize(failure.toString()), FAILURE_MAX_LENGTH));
         }
     }
 
@@ -422,7 +458,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
             if (method.requestBody().logs(LogType.MDC)) {
                 setup.mdc().put(REQUEST_BODY, state.getRequestBody());
             }
-            setup.exchangeLogger().processed(state.getMethod(), state.getUri(), state.getStatus(), duration, responseBody);
+            setup.exchangeLogger().processed(state.getMethod(), state.getUri(), state.getStatus(), duration, state.getFailure(), responseBody);
         } finally {
             setup.mdc().cleanup(state);
             state.releaseBodies();
