@@ -103,6 +103,24 @@ failed request logged at the same level as a successful one is a line nobody is 
 library is the one place that already knows which it was. Set `responseLevel` in the
 [configuration](#configuration) to fit your own conventions.
 
+A response that fails to be written - an entity that cannot be serialized, a stream failing or a client leaving
+halfway - is logged as a `500` whatever the resource method answered, in MDC and for the level too, with the
+class and message of the exception, which no [body filter](#body-filters) rewrites:
+
+```
+Processed [method] [URI] with status 500 in [duration]ms, writing the response failed: [exception]
+```
+
+A `WebApplicationException` is logged with the status it carries instead. What the client got depends on when
+the failure occurred: an error response, to which an `ExceptionMapper` may have given another status, or a
+response cut short once part of it was sent. A client that left cannot be told from an entity that cannot be
+serialized, which Jackson 2 reports with an `IOException` too: both get the level `responseLevel` gives a `500`.
+
+What fails once the request is logged does not show: a server-sent event, a part of a Jersey `ChunkedOutput`,
+the range of a file on RESTEasy, or the entity of a `HEAD` request. Nor does a client that left, when the
+runtime does not report it: none does for a response that fits in its buffers, and Quarkus does not always
+for a larger one.
+
 Everything the library logs goes through two loggers, named after its features:
 `com.chavaillaz.jakarta.rs.LoggedFeature` for the requests received, and
 `com.chavaillaz.jakarta.rs.client.LoggedClientFeature` for the calls made (see [Client calls](#client-calls)),

@@ -360,6 +360,9 @@ public final class LoggedFeatureConfiguration {
          * Sets the level a request is logged at once answered, given its status, for example to leave an
          * expected {@code 404} at {@code INFO}. A status the function returns {@code null} for is logged at its
          * default level. Defaults to {@link #levelOf(int)}, to compose with.
+         * <p>
+         * A response that failed to be written, to a client leaving halfway for instance, counts as a {@code 500},
+         * unless the exception carries a status.
          *
          * @param levels The level to log a request answered with the given status at
          * @return This builder

@@ -90,9 +90,14 @@ final class RequestState {
 
     /**
      * Status the request was answered with, kept for the same reason as {@link #method}, and {@code 0} until
-     * its response is described.
+     * its response is described. Another one replaces it if writing the response fails.
      */
     private volatile int status;
+
+    /**
+     * What writing the response failed with, as it is logged, {@code null} unless it did.
+     */
+    private volatile @Nullable String failure;
 
     /**
      * Request body as captured and filtered, waiting for the callback that logs it.
@@ -283,6 +288,24 @@ final class RequestState {
      */
     void setStatus(int status) {
         this.status = status;
+    }
+
+    /**
+     * Gets what writing the response failed with, see {@link #failure}.
+     *
+     * @return The failure as it is logged, or {@code null} if there is none
+     */
+    @Nullable String getFailure() {
+        return failure;
+    }
+
+    /**
+     * Sets what writing the response failed with.
+     *
+     * @param failure The failure as it must be logged
+     */
+    void setFailure(@Nullable String failure) {
+        this.failure = failure;
     }
 
     /**

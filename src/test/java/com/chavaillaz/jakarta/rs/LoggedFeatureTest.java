@@ -28,6 +28,7 @@ import static jakarta.ws.rs.core.MediaType.WILDCARD_TYPE;
 import static java.lang.Integer.parseInt;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.Executors.newSingleThreadExecutor;
+import static org.apache.commons.lang3.SerializationUtils.roundtrip;
 import static org.apache.commons.lang3.StringUtils.LF;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -53,6 +54,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import jakarta.ws.rs.NotFoundException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.ResourceInfo;
@@ -939,6 +942,79 @@ class LoggedFeatureTest extends AbstractFilterTest {
         assertNotNull(listAppender.findFirstMessage("Processed"));
     }
 
+    static Stream<Arguments> writeFailures() {
+        return Stream.of(
+                Arguments.of(new IllegalStateException("Not loaded"), 500, Level.ERROR, "java.lang.IllegalStateException: Not loaded"),
+                Arguments.of(new IOException("Broken\r\npipe"), 500, Level.ERROR, "java.io.IOException: Broken  pipe"),
+                Arguments.of(new StackOverflowError(), 500, Level.ERROR, "java.lang.StackOverflowError"),
+                Arguments.of(new NotFoundException("No picture"), 404, Level.WARN, "jakarta.ws.rs.NotFoundException: No picture"),
+                Arguments.of(new WebApplicationException("No size", 400), 400, Level.WARN, "jakarta.ws.rs.WebApplicationException: No size"),
+                // Without its response, which Java serialization leaves out
+                Arguments.of(roundtrip(new NotFoundException("No picture")), 500, Level.ERROR, "jakarta.ws.rs.NotFoundException: No picture"),
+                // As large as the message of a cyclic entity, which lists the references followed
+                Arguments.of(new IOException("x".repeat(2_000)), 500, Level.ERROR, "java.io.IOException: " + "x".repeat(976) + "..."),
+                // What RESTEasy answers a range of a file with, which is no failure
+                Arguments.of(new WebApplicationException(206), 206, Level.INFO, null)
+        );
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("writeFailures")
+    @DisplayName("Check a response failing to be written is logged with its failure, and the status and level of it")
+    void checkWriteFailureLogged(Throwable failure, int expectedStatus, Level expectedLevel, String expectedFailure) throws Exception {
+        setupTest(AnnotatedResource.class, "noBodyLogging");
+
+        // Given: a response described with the status the resource method answered, a 200
+        PreMatchContainerRequestContext requestContext = getRequestContext();
+        loggingFilter.filter(requestContext);
+        loggingFilter.filter(requestContext, getResponseContext(requestContext));
+        WriterInterceptorContext responseInterceptorContext = writerContext(requestContext, output -> {
+            throw failure;
+        });
+
+        // When
+        Throwable thrown = assertThrows(failure.getClass(), () -> loggingFilter.aroundWriteTo(responseInterceptorContext));
+
+        // Then
+        assertSame(failure, thrown);
+        assertEquals(List.of("Processed POST /service with status " + expectedStatus
+                + (expectedFailure == null ? "" : ", writing the response failed: " + expectedFailure)), getProcessedMessages());
+        assertEquals(expectedLevel.name(), listAppender.findFirstMessage("Processed").getLevel().name());
+        assertEquals(String.valueOf(expectedStatus), getMdcLogged(RESPONSE_STATUS));
+    }
+
+    @Test
+    @DisplayName("Check a response failing to be written on another thread is logged as failed, leaving nothing on that thread")
+    void checkWriteFailureOnAnotherThreadLogged() throws Exception {
+        setupTest(AnnotatedResource.class, "noBodyLogging");
+
+        // Given: a request whose response is resumed from a worker, without MdcPropagation
+        PreMatchContainerRequestContext requestContext = getRequestContext();
+        loggingFilter.filter(requestContext);
+        WriterInterceptorContext responseInterceptorContext = writerContext(requestContext, output -> {
+            throw new IllegalStateException("Not loaded");
+        });
+        ExecutorService worker = newSingleThreadExecutor();
+
+        // When
+        Map<String, String> left;
+        try {
+            left = worker.submit(() -> {
+                loggingFilter.filter(requestContext, getResponseContext(requestContext));
+                assertThrows(IllegalStateException.class, () -> loggingFilter.aroundWriteTo(responseInterceptorContext));
+                return MDC.getCopyOfContextMap();
+            }).get();
+        } finally {
+            worker.shutdown();
+        }
+
+        // Then
+        assertEquals(List.of("Processed POST /service with status 500, writing the response failed: java.lang.IllegalStateException: Not loaded"),
+                getProcessedMessages());
+        assertEquals("500", getMdcLogged(RESPONSE_STATUS));
+        assertTrue(left == null || left.isEmpty(), () -> "Left on the worker: " + left);
+    }
+
     @Test
     @DisplayName("Check an entity written in several parts is captured and logged once, leaving nothing in MDC")
     void checkEntityWrittenInPartsLoggedOnce() throws Exception {
@@ -994,9 +1070,8 @@ class LoggedFeatureTest extends AbstractFilterTest {
         assertThrows(IOException.class, () -> loggingFilter.aroundWriteTo(responseInterceptorContext));
 
         // Then
-        LogEvent event = listAppender.findFirstMessage("Processed");
-        assertNotNull(event);
-        assertTrue(event.getMessage().getFormattedMessage().contains("partial content"));
+        assertEquals(List.of("Processed POST /service with status 500, writing the response failed: java.io.IOException: Client disconnected"
+                + LF + "partial content"), getProcessedMessages());
     }
 
     @Test
@@ -2119,8 +2194,8 @@ class LoggedFeatureTest extends AbstractFilterTest {
     }
 
     /**
-     * Gets the {@code "Processed ..."} lines logged so far, in the order they were logged, without the
-     * duration they end with.
+     * Gets the {@code "Processed ..."} lines logged so far, in the order they were logged, without their
+     * duration.
      *
      * @return The formatted messages of those lines
      */
@@ -2128,7 +2203,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
         return listAppender.getMessages().stream()
                 .map(event -> event.getMessage().getFormattedMessage())
                 .filter(message -> message.startsWith("Processed"))
-                .map(message -> message.replaceAll(" in \\d+ms$", ""))
+                .map(message -> message.replaceFirst(" in \\d+ms", ""))
                 .toList();
     }
 
