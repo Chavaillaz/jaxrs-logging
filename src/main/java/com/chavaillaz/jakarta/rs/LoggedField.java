@@ -39,7 +39,8 @@ public enum LoggedField {
     RESPONSE_BODY("response-body"),
 
     /**
-     * HTTP status the request was answered with.
+     * HTTP status the request was answered with, or {@code 500} when the response failed to be written, unless
+     * the exception carries a status.
      */
     RESPONSE_STATUS("response-status"),
 

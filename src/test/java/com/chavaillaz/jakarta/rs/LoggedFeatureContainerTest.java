@@ -31,12 +31,16 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.Suspended;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.ws.rs.ext.ContextResolver;
+import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.Reader;
+import java.nio.file.Files;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -53,6 +57,7 @@ import org.jboss.resteasy.spi.Dispatcher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.MDC;
 import org.slf4j.event.Level;
 
@@ -501,6 +506,52 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         assertTrue(left == null || left.isEmpty(), () -> "Left in MDC: " + left);
     }
 
+    @Test
+    @DisplayName("Check a response failing to be written is logged once, as failed, whatever the application answers then")
+    void checkWriteFailureLoggedOnce() throws Exception {
+        // Given: an application answering the failure itself, which goes through the filters as any response does
+        Dispatcher answering = dispatcherWith(LoggedFeatureConfiguration.defaults(), BrokenResource.class);
+        answering.getProviderFactory().registerProvider(UnavailableMapper.class);
+
+        // When
+        MockHttpResponse response = invoke(answering, MockHttpRequest.get("/broken").header(REQUEST_ID_HEADER, "abc-123"));
+
+        // Then
+        assertEquals(503, response.getStatus());
+        assertEquals("abc-123", response.getOutputHeaders().getFirst(REQUEST_ID_HEADER));
+        assertEquals(1, lines("Processed"));
+        LogEvent event = processed();
+        String line = event.getMessage().getFormattedMessage();
+        assertTrue(line.matches("Processed GET /broken with status 500 in \\d+ms, "
+                + "writing the response failed: java.lang.IllegalStateException: Not loaded"), line);
+        assertEquals(Level.ERROR.name(), event.getLevel().name());
+        assertEquals("500", event.getContextData().getValue("response-status"));
+        Map<String, String> left = MDC.getCopyOfContextMap();
+        assertTrue(left == null || left.isEmpty(), () -> "Left in MDC: " + left);
+    }
+
+    @Test
+    @DisplayName("Check a range of a file is logged with the status it is answered with, and as no failure")
+    void checkFileRangeLogged(@TempDir File directory) throws Exception {
+        // Given: a file, a range of which RESTEasy answers by throwing the response to send as the file is written
+        File file = new File(directory, "digits.txt");
+        Files.writeString(file.toPath(), "0123456789");
+        Dispatcher serving = dispatcherWith(LoggedFeatureConfiguration.defaults());
+        serving.getRegistry().addSingletonResource(new FileResource(file));
+
+        // When
+        MockHttpResponse response = invoke(serving, MockHttpRequest.get("/file").header("Range", "bytes=0-3"));
+
+        // Then
+        assertEquals(206, response.getStatus());
+        assertEquals("0123", response.getContentAsString());
+        assertEquals(1, lines("Processed"));
+        LogEvent event = processed();
+        String line = event.getMessage().getFormattedMessage();
+        assertTrue(line.matches("Processed GET /file with status 206 in \\d+ms"), line);
+        assertEquals(Level.INFO.name(), event.getLevel().name());
+    }
+
     LogEvent processed() {
         LogEvent event = listAppender.findFirstMessage("Processed");
         assertNotNull(event, "No Processed line was logged");
@@ -643,6 +694,41 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         @GET
         public Response get() {
             return Response.serverError().build();
+        }
+
+    }
+
+    /**
+     * Answers with an entity failing to be written, as one that cannot be serialized does.
+     */
+    @Path("/broken")
+    @Logged
+    public static class BrokenResource {
+
+        @GET
+        @Produces(TEXT_PLAIN)
+        public StreamingOutput get() {
+            return output -> {
+                throw new IllegalStateException("Not loaded");
+            };
+        }
+
+    }
+
+    @Path("/file")
+    @Logged
+    public static class FileResource {
+
+        final File file;
+
+        FileResource(File file) {
+            this.file = file;
+        }
+
+        @GET
+        @Produces(TEXT_PLAIN)
+        public File get() {
+            return file;
         }
 
     }
@@ -819,6 +905,19 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         @Override
         public LoggedFeatureConfiguration getContext(Class<?> type) {
             return CONFIGURATION;
+        }
+
+    }
+
+    /**
+     * Answers a failure of the application with an entity, written as the one of any other response.
+     */
+    @Provider
+    public static class UnavailableMapper implements ExceptionMapper<IllegalStateException> {
+
+        @Override
+        public Response toResponse(IllegalStateException exception) {
+            return Response.status(503).type(TEXT_PLAIN).entity("unavailable").build();
         }
 
     }

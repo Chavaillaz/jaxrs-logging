@@ -45,20 +45,23 @@ final class ExchangeLogger {
     }
 
     /**
-     * Logs a request answered, with the body of the response on the following lines if it has one, at the level
-     * the configuration gives its status, or the default one of the status if that fails.
+     * Logs a request answered, followed by the failure to write its response if there was one, and by the body of
+     * the response on the following lines if it has one, at the level the configuration gives its status, or the
+     * default one of the status if that fails.
      *
      * @param method   The method of the request, {@code null} if unknown
      * @param uri      The URI of the request, {@code null} if unknown
      * @param status   The status the request was answered with, {@code 0} if unknown
      * @param duration The time taken to answer the request, in milliseconds
+     * @param failure  What writing the response failed with, {@code null} if it did not
      * @param body     The body of the response, blank if it is not logged
      */
-    void processed(@Nullable String method, @Nullable String uri, int status, long duration, String body) {
+    void processed(@Nullable String method, @Nullable String uri, int status, long duration, @Nullable String failure, String body) {
         Level level = safely(log, "Unable to get the level of the request, its default one is used instead",
                 () -> configuration.responseLevelOf(status), levelOf(status));
         log.atLevel(level)
-                .log("Processed {} {} with status {} in {}ms{}{}", method, uri, status, duration, isNotBlank(body) ? LF : EMPTY, body);
+                .log("Processed {} {} with status {} in {}ms{}{}{}", method, uri, status, duration,
+                        failure == null ? EMPTY : ", writing the response failed: " + failure, isNotBlank(body) ? LF : EMPTY, body);
     }
 
     /**

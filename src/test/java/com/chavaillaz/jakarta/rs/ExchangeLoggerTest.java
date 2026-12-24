@@ -47,7 +47,7 @@ class ExchangeLoggerTest extends AbstractFilterTest {
     @CsvSource({"200, INFO", "404, WARN", "503, ERROR", "0, INFO"})
     @DisplayName("Check an answered request is logged at the level its status is given by default")
     void checkProcessedLevel(int status, String expectedLevel) {
-        defaultLogger.processed("GET", "/articles", status, 12, "");
+        defaultLogger.processed("GET", "/articles", status, 12, null, "");
 
         assertEquals("Processed GET /articles with status " + status + " in 12ms", lastMessage());
         assertEquals(expectedLevel, lastEvent().getLevel().name());
@@ -60,7 +60,7 @@ class ExchangeLoggerTest extends AbstractFilterTest {
                 .responseLevel(status -> status == 404 ? Level.INFO : Level.ERROR)
                 .build());
 
-        logger.processed("GET", "/articles/42", 404, 3, "{\"error\": \"Not found\"}");
+        logger.processed("GET", "/articles/42", 404, 3, null, "{\"error\": \"Not found\"}");
 
         assertEquals("Processed GET /articles/42 with status 404 in 3ms\n{\"error\": \"Not found\"}", lastMessage());
         assertEquals("INFO", lastEvent().getLevel().name());
@@ -77,7 +77,7 @@ class ExchangeLoggerTest extends AbstractFilterTest {
                 .build());
 
         // When
-        logger.processed("GET", "/articles", 503, 7, "");
+        logger.processed("GET", "/articles", 503, 7, null, "");
 
         // Then: the failure is reported, and the line logged all the same
         LogEvent processed = listAppender.findFirstMessage("Processed");
@@ -85,6 +85,15 @@ class ExchangeLoggerTest extends AbstractFilterTest {
         assertEquals("Processed GET /articles with status 503 in 7ms", processed.getMessage().getFormattedMessage());
         assertEquals("ERROR", processed.getLevel().name());
         assertNotNull(listAppender.findFirstMessage("Unable to get the level of the request"));
+    }
+
+    @Test
+    @DisplayName("Check an answered request is logged with what writing its response failed with, before its body")
+    void checkProcessedFailure() {
+        defaultLogger.processed("GET", "/articles", 500, 12, "java.io.IOException: Broken pipe", "[{\"title\"");
+
+        assertEquals("Processed GET /articles with status 500 in 12ms, writing the response failed: java.io.IOException: Broken pipe\n[{\"title\"", lastMessage());
+        assertEquals("ERROR", lastEvent().getLevel().name());
     }
 
     @Test
