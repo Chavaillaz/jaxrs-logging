@@ -621,6 +621,13 @@ still logs its own `Processed ...` line with the entries it put for the request,
 while completing it - by a response filter or a message body writer of the application, for instance - lands
 with no request identifier, no URI and no method.
 
+The `Processed ...` line also holds what the application put in MDC on that thread, unless the thread still
+holds the entries of another logged request: the one resuming the response or, on Apache CXF, which goes on with
+the response on any thread of the server, one suspended there earlier. What the application put is set aside
+then, except what the request itself started with, such as the entries of a servlet filter. As answering a
+request removes its entries, a method resuming its own response as well has to resume the one of the other
+request first.
+
 Wrapping the response covers the completion however the application got there - a pool, a
 `CompletableFuture` chain, a callback from a client library - and covers the timeout handler too, which the
 container would otherwise invoke with the unwrapped response on a timer thread:
@@ -632,6 +639,12 @@ public void get(@Suspended AsyncResponse response) {
     pool.execute(() -> propagating.resume(load()));
 }
 ```
+
+On Quarkus REST, resume the response itself rather than a wrapped one, from a pool the application creates and
+outside any task propagating MDC. Quarkus goes on with the response on a thread of its own. When the method
+serving another request resumes it, or a task of the executor Quarkus provides, that thread shares the MDC of
+that other request, so the lines of either may carry entries of the other. When MDC is propagated, a thread
+created at that moment starts with a copy of it, which the lines of later requests may then carry.
 
 ## Configuration
 

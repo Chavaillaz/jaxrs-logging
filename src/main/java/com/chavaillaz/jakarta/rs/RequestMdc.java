@@ -1,15 +1,21 @@
 package com.chavaillaz.jakarta.rs;
 
+import static com.chavaillaz.jakarta.rs.LoggedField.DURATION;
 import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_BODY;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_BODY;
+import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_STATUS;
+import static java.util.Objects.requireNonNullElse;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.MDC;
+
+import com.chavaillaz.jakarta.rs.internal.ThreadEntries;
 
 /**
  * The MDC entries of the requests {@link LoggedFeature} logs: puts them, records which request each belongs
@@ -18,27 +24,25 @@ import org.slf4j.MDC;
  * MDC is thread-local, while a request can start on one thread and complete on another (a {@code @Suspended}
  * response resumed from a worker), or in the middle of another request. So every entry is recorded, value
  * included, against its request (see {@link RequestState#getMdcEntries()}), each thread keeps track of
- * the request whose entries it carries (see {@link #threadEntries}), and a thread completing a request it does
+ * the request whose entries it carries (see {@link ThreadEntries}), and a thread completing a request it does
  * not carry is lent its entries meanwhile (see {@link #onBehalfOf(RequestState, Runnable)}).
+ * <p>
+ * Carrying a request tells {@link #put(String, String)} which one to record an entry against, and the next request
+ * starting on the thread every entry the previous one may have left there, names only known at runtime included. So
+ * a thread keeps carrying the last request until the next one starts, as a wrapper restoring the context map it
+ * saved can put the entries of a request back once it completed.
  */
 final class RequestMdc {
-
-    /**
-     * Entries the current thread carries for a request, the map of that request (see
-     * {@link RequestState#getMdcEntries()}), so {@link #put(String, String)} records an entry against the
-     * right request without being told which. It also tells the next request starting on the thread every entry
-     * the previous one may have left there, names only known at runtime included.
-     * <p>
-     * A thread stays bound to the last request it carried until the next one starts, as a wrapper restoring the
-     * context map it saved can put the entries of a request back once it completed. It holds plain strings, so
-     * it cannot pin the class loader of the application, and no body once the request is done.
-     */
-    private static final ThreadLocal<@Nullable Map<String, String>> threadEntries = new ThreadLocal<>();
 
     /**
      * Fields holding a body, which a request done stops recording, see {@link #cleanup(RequestState)}.
      */
     private static final List<LoggedField> BODIES = List.of(REQUEST_BODY, RESPONSE_BODY);
+
+    /**
+     * Fields describing a request once answered, put by the thread answering it.
+     */
+    private static final List<LoggedField> RESPONSE = List.of(RESPONSE_STATUS, DURATION, REQUEST_BODY, RESPONSE_BODY);
 
     /**
      * Names of the MDC entries of the fields, without the fields left out (see
@@ -71,17 +75,17 @@ final class RequestMdc {
     }
 
     /**
-     * Records the given entry as put for the request the current thread carries, see {@link #threadEntries}.
+     * Records the given entry as put for the request the current thread carries, see {@link ThreadEntries}.
      *
      * @param key   The MDC key just put on the current thread
      * @param value The value just put for that key
      */
     private static void record(String key, String value) {
-        Map<String, String> entries = threadEntries.get();
+        Map<String, String> entries = ThreadEntries.get();
         if (entries == null) {
             // Put while no request is bound to the thread: recorded all the same, for the next request to sweep
             entries = new ConcurrentHashMap<>();
-            threadEntries.set(entries);
+            ThreadEntries.set(entries);
         }
         entries.put(key, value);
     }
@@ -151,7 +155,8 @@ final class RequestMdc {
             removeFields();
             removeLeftovers();
         }
-        threadEntries.set(state.getMdcEntries());
+        state.setInitialContext(requireNonNullElse(MDC.getCopyOfContextMap(), Map.of()));
+        ThreadEntries.set(state.getMdcEntries());
     }
 
     /**
@@ -162,20 +167,17 @@ final class RequestMdc {
      * runtime answers an exception no {@code ExceptionMapper} handles outside of JAX-RS, as Apache CXF does.
      */
     static void sweep() {
-        if (removeLeftovers() != null) {
-            threadEntries.remove();
-        }
+        removeLeftovers();
+        ThreadEntries.set(null);
     }
 
     /**
      * Removes from the current thread's context map the entries the request it carried last put there, those
      * still holding the value that request put: the thread may have put its own under the same key since, as a
      * servlet filter describing the next request does.
-     *
-     * @return The entries of that request, {@code null} if the thread carried none
      */
-    private static @Nullable Map<String, String> removeLeftovers() {
-        Map<String, String> entries = threadEntries.get();
+    private static void removeLeftovers() {
+        Map<String, String> entries = ThreadEntries.get();
         if (entries != null) {
             entries.forEach((key, value) -> {
                 if (value.equals(MDC.get(key))) {
@@ -183,7 +185,6 @@ final class RequestMdc {
                 }
             });
         }
-        return entries;
     }
 
     /**
@@ -195,13 +196,20 @@ final class RequestMdc {
      * for the action, so what it logs is labelled as that request's, and then gets its own context map back. So
      * is the thread that carried a request already completed, which a late callback would otherwise leave its
      * entries to. The thread carrying the request in progress gets back the entries the application cleared.
+     * <p>
+     * What the thread holds along with the entries of another request is set aside meanwhile, as nothing tells for
+     * which of them the application put it. Only what the request itself started with stays, such as the entries of a
+     * servlet filter: Apache CXF runs it again to complete a request, on a thread that may still hold those of an
+     * earlier one. Everything stays when the thread holds the entries of no other request: put by the task completing
+     * the request, or propagated to it from the request itself, it describes that one too. This includes what the
+     * application put for a request the thread answered since, whose entries are gone.
      *
      * @param state  The state of the request to act on behalf of
      * @param action The action to run
      */
     void onBehalfOf(RequestState state, Runnable action) {
         Map<String, String> entries = state.getMdcEntries();
-        Map<String, String> previous = threadEntries.get();
+        Map<String, String> previous = ThreadEntries.get();
         if (previous == entries && !state.isCompleted()) {
             // The thread carries the request, still in progress
             reinstate(entries);
@@ -210,18 +218,40 @@ final class RequestMdc {
         }
 
         Map<String, String> context = MDC.getCopyOfContextMap();
-        threadEntries.set(entries);
+        if (context != null && describesAnother(context, entries)) {
+            Map<String, String> shared = new HashMap<>(context);
+            shared.entrySet().retainAll(state.getInitialContext().entrySet());
+            MDC.setContextMap(shared);
+        }
+        ThreadEntries.set(entries);
         entries.forEach(MDC::put);
         try {
             action.run();
         } finally {
             restore(context);
-            if (previous == null) {
-                threadEntries.remove();
-            } else {
-                threadEntries.set(previous);
-            }
+            ThreadEntries.set(previous);
         }
+    }
+
+    /**
+     * Indicates whether the given context map describes another request than the one with the given entries: it
+     * holds another value for a field, or all the entries of the request the thread carries, some of which the given
+     * one does not have. The thread is serving that other request then, still holds what it left there, or runs a
+     * task its context map was propagated to.
+     * <p>
+     * A single entry of the request the thread carries tells nothing: on Quarkus, where the context map follows a
+     * request from one thread to another, the last one to start on the thread may just be of the same customer.
+     *
+     * @param context The context map of the current thread
+     * @param entries The entries recorded for the request
+     * @return {@code true} if the context map describes another request, {@code false} otherwise
+     */
+    private boolean describesAnother(Map<String, String> context, Map<String, String> entries) {
+        Map<String, String> carried = new HashMap<>(requireNonNullElse(ThreadEntries.get(), Map.of()));
+        // Put by the thread answering that request, which may not be this one
+        RESPONSE.forEach(field -> carried.remove(fieldNames.get(field)));
+        return fieldNames.values().stream().anyMatch(key -> context.get(key) != null && !context.get(key).equals(entries.get(key)))
+                || (context.entrySet().containsAll(carried.entrySet()) && !entries.entrySet().containsAll(carried.entrySet()));
     }
 
     /**
@@ -256,7 +286,7 @@ final class RequestMdc {
      * whatever put them.
      * <p>
      * The entries stay recorded against the request, for the next request starting on the thread to sweep them
-     * again (see {@link #threadEntries}), but for the bodies, the one kind of entry that can be large.
+     * again (see {@link ThreadEntries}), but for the bodies, the one kind of entry that can be large.
      *
      * @param state The state of the request done with
      */

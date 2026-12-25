@@ -8,6 +8,7 @@ import jakarta.ws.rs.ext.InterceptorContext;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.MDC;
@@ -62,6 +63,12 @@ final class RequestState {
      * other than the one carrying the request read it.
      */
     private final Map<String, String> mdcEntries = new ConcurrentHashMap<>();
+
+    /**
+     * What the context map held as this request started, put by what runs before, such as a servlet filter: it
+     * describes the request as well, wherever a thread completing it holds the same.
+     */
+    private final AtomicReference<Map<String, String>> initialContext = new AtomicReference<>(Map.of());
 
     /**
      * Whether the {@code "Received ..."} line has already been logged for this request: by the request filter
@@ -216,6 +223,24 @@ final class RequestState {
      */
     Map<String, String> getMdcEntries() {
         return mdcEntries;
+    }
+
+    /**
+     * Gets what the context map held as this request started, see {@link #initialContext}.
+     *
+     * @return The entries the thread starting the request held, empty if it held none
+     */
+    Map<String, String> getInitialContext() {
+        return initialContext.get();
+    }
+
+    /**
+     * Sets what the context map held as this request started.
+     *
+     * @param context The entries the thread starting the request holds
+     */
+    void setInitialContext(Map<String, String> context) {
+        initialContext.set(context);
     }
 
     /**

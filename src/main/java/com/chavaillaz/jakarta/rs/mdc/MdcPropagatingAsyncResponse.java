@@ -15,7 +15,7 @@ import org.jspecify.annotations.Nullable;
  * {@link AsyncResponse} decorator completing the request with the MDC context map captured when it was
  * wrapped, rather than the one of the thread completing it.
  */
-record MdcPropagatingAsyncResponse(AsyncResponse delegate, @Nullable Map<String, String> context) implements AsyncResponse {
+record MdcPropagatingAsyncResponse(AsyncResponse delegate, MdcPropagation.Context context) implements AsyncResponse {
 
     @Override
     public boolean resume(@Nullable Object response) {

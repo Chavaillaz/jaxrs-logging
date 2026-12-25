@@ -2112,6 +2112,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
 
         // When: the suspended request completes within the enclosing one, then the enclosing one completes
         loggingFilter.filter(suspended, getEmptyResponseContext(suspended));
+        assertNull(listAppender.findFirstMessage("Processed").getContextData().getValue("header-User-Agent"));
         assertEquals("JUnit", MDC.get("header-User-Agent"));
         loggingFilter.filter(enclosing, getEmptyResponseContext(enclosing));
 
