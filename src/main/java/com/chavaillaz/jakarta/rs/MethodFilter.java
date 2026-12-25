@@ -8,8 +8,13 @@ import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_ID;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_BODY;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_STATUS;
 import static com.chavaillaz.jakarta.rs.internal.Sanitizer.sanitize;
+import static jakarta.ws.rs.HttpMethod.DELETE;
+import static jakarta.ws.rs.HttpMethod.GET;
 import static jakarta.ws.rs.HttpMethod.HEAD;
+import static jakarta.ws.rs.HttpMethod.OPTIONS;
 import static jakarta.ws.rs.RuntimeType.SERVER;
+import static jakarta.ws.rs.core.HttpHeaders.CONTENT_LENGTH;
+import static jakarta.ws.rs.core.HttpHeaders.CONTENT_TYPE;
 import static java.lang.String.valueOf;
 import static java.util.Objects.requireNonNullElse;
 import static org.apache.commons.lang3.StringUtils.EMPTY;
@@ -35,6 +40,7 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.jspecify.annotations.Nullable;
 
@@ -49,12 +55,12 @@ import com.chavaillaz.jakarta.rs.internal.LoggingGuard;
  * Logs the requests of one resource method, for the {@link LoggedFeature} that registered it, as the
  * configuration it resolved for the method says.
  * <p>
- * The request filter starts a request - describes it in MDC, and logs it as received right away when it has
- * no entity to read. The reader interceptor logs it as received with its body once read. The response filter
- * describes the response, and completes the request when there is no entity to write, the writer interceptor
- * completing it once written otherwise: completing a request logs it as processed and removes its MDC entries.
- * A request aborted by a filter running earlier, as an authentication filter does, reaches the response filter
- * alone, which starts it then.
+ * The request filter starts a request - describes it in MDC, and logs it as received right away when its
+ * headers announce no body. The reader interceptor logs it as received with its body once read. The response
+ * filter describes the response, and completes the request when there is no entity to write, the writer
+ * interceptor completing it once written otherwise: completing a request logs it as processed and removes its
+ * MDC entries. A request aborted by a filter running earlier, as an authentication filter does, reaches the
+ * response filter alone, which starts it then.
  * <p>
  * Nothing done here fails a request, every failure being reported instead, and the requests another feature
  * logs are left to it (see {@link RequestState}).
@@ -67,6 +73,11 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
      * can be large: the one Jackson throws for a cyclic entity lists up to a thousand references.
      */
     private static final int FAILURE_MAX_LENGTH = 1_000;
+
+    /**
+     * HTTP methods whose requests have no body as a rule, see {@link #announcesBody(ContainerRequestContext)}.
+     */
+    private static final Set<String> WITHOUT_BODY = Set.of(GET, HEAD, DELETE, OPTIONS);
 
     private final LoggedFeature feature;
     private final MethodConfiguration method;
@@ -142,7 +153,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
     /**
      * Starts the given request: attaches its state, puts the MDC entries describing it - those of the
      * application included (see {@link LoggedFeatureConfiguration.Builder#mdcEntries}) - and logs it as received
-     * right away when it has no entity to read.
+     * right away when its headers announce no body.
      *
      * @param requestContext The context of the request received
      */
@@ -159,10 +170,29 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
                 () -> setup.configuration().mdcEntriesOf(requestContext, method.resource())
                         .forEach((key, value) -> setup.mdc().put(key, sanitize(value))));
 
-        // Without an entity to read, aroundReadFrom is never called
-        if (method.requestBody().logs(LOG) && !(requestContext.hasEntity() && requestContext.getLength() != 0)) {
+        // Without a body, aroundReadFrom may never be called
+        if (method.requestBody().logs(LOG) && !announcesBody(requestContext)) {
             logRequest(state, EMPTY);
         }
+    }
+
+    /**
+     * Indicates whether the headers of the given request announce a body. The runtime is not asked for an entity, as
+     * it may have to wait for the body to tell: Jersey reads its first byte, and Apache CXF stores the whole of it.
+     * <p>
+     * HTTP/2 lets a client send a body without a length. Its content type announces it then, but for the methods
+     * having none as a rule, as many clients give a content type to every request they send.
+     *
+     * @param requestContext The context of the request received
+     * @return {@code true} if the request announces a body, {@code false} otherwise
+     */
+    private static boolean announcesBody(ContainerRequestContext requestContext) {
+        String length = requestContext.getHeaderString(CONTENT_LENGTH);
+        if (length != null) {
+            return !"0".equals(length);
+        }
+        return requestContext.getHeaderString("Transfer-Encoding") != null
+                || (requestContext.getHeaderString(CONTENT_TYPE) != null && !WITHOUT_BODY.contains(requestContext.getMethod()));
     }
 
     /**
@@ -234,7 +264,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
             safely(() -> {
                 RequestState state = handledState(context);
                 String body = state == null ? null : state.getRequestBody();
-                if (state != null && isNotBlank(body) && method.requestBody().logs(LOG)) {
+                if (state != null && body != null && method.requestBody().logs(LOG)) {
                     logRequest(state, body);
                 }
             });

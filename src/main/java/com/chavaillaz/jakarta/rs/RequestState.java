@@ -72,8 +72,9 @@ final class RequestState {
 
     /**
      * Whether the {@code "Received ..."} line has already been logged for this request: by the request filter
-     * for a request without an entity, by the reader interceptor once the entity is read, and otherwise - for a
-     * resource method that never reads it - by the response filter, which this tells whether the line is due.
+     * for a request whose headers announce no body, by the reader interceptor once the entity is read, and
+     * otherwise - for a resource method that never reads it - by the response filter, which this tells whether the
+     * line is due.
      */
     private final AtomicBoolean requestLogged = new AtomicBoolean();
 

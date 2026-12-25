@@ -194,6 +194,11 @@ A body is captured while its entity is read or written, which a resource method 
 method read it to its end or closed it, and at the latest once the request is answered, as far as the method
 read it. Like any other body, it is captured up to the `limit`.
 
+Whether a request has a body is decided from its headers, as some runtimes only know once they received it. A
+request announcing none is logged as received at once, any other with its body once read, or without it once
+answered when nothing read it. HTTP/2 also lets a client send a body no header announces: such a request is
+logged as received twice, the second time with that body.
+
 A body whose content type is not text-based (for example `application/octet-stream`, `application/pdf`,
 `image/png` or a `multipart/*` type) is logged as a lowercase hexadecimal string instead of being decoded as
 text, to avoid filling logs with replacement characters for binary payloads such as file uploads - unless it

@@ -31,6 +31,8 @@ import static java.util.concurrent.Executors.newSingleThreadExecutor;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.apache.commons.lang3.SerializationUtils.roundtrip;
 import static org.apache.commons.lang3.StringUtils.LF;
+import static org.apache.commons.lang3.StringUtils.substringAfter;
+import static org.apache.commons.lang3.StringUtils.substringBefore;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -50,6 +52,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -603,12 +606,72 @@ class LoggedFeatureTest extends AbstractFilterTest {
         assertEquals(List.of("Received POST /service" + LF + INPUT), getReceivedMessages());
     }
 
+    @ParameterizedTest(name = "{0} {1}, body expected: {2}")
+    @CsvSource({
+            "POST, Content-Length: 5, true",
+            "POST, Content-Type: text/plain | Content-Length: 5, true",
+            "POST, Content-Type: text/plain | Content-Length: 3000000000, true",
+            "POST, Content-Length: 0, false",
+            "POST, Content-Type: text/plain | Content-Length: 0, false",
+            "POST, Transfer-Encoding: chunked, true",
+            "POST, Content-Type: text/plain | Transfer-Encoding: chunked, true",
+            "POST, Content-Type: text/plain, true",
+            "POST, Accept: text/plain, false",
+            "GET, Content-Length: 5, true",
+            "GET, Transfer-Encoding: chunked, true",
+            "GET, Content-Type: text/plain, false",
+            "GET, Upgrade: h2c, false",
+            "DELETE, Content-Type: text/plain | Content-Length: 5, true",
+            "DELETE, Content-Type: text/plain, false",
+            "HEAD, Content-Type: text/plain, false",
+            "OPTIONS, Content-Type: text/plain, false"
+    })
+    @DisplayName("Check a request is logged at once when its headers announce no body, without asking for that body")
+    void checkBodyExpectedFromHeaders(String method, String headers, boolean expected) throws Exception {
+        setupTest(AnnotatedResource.class, "bodyAsLog");
+
+        // Given: a runtime which can only tell once the body is there
+        MockHttpRequest request = MockHttpRequest.create(method, "example.company.com/service");
+        for (String header : headers.split(" \\| ")) {
+            request.header(substringBefore(header, ": "), substringAfter(header, ": "));
+        }
+        PreMatchContainerRequestContext requestContext = spy(new PreMatchContainerRequestContext(request));
+
+        // When
+        loggingFilter.filter(requestContext);
+
+        // Then
+        verify(requestContext, never()).hasEntity();
+        assertEquals(expected ? List.of() : List.of("Received " + method + " /service"), getReceivedMessages());
+    }
+
+    @Test
+    @DisplayName("Check a request whose body turns out to be empty is logged as soon as it is read")
+    void checkRequestLoggedOnceBodyReadEmpty() throws Exception {
+        setupTest(AnnotatedResource.class, "bodyAsLog");
+
+        // Given: a client announcing a body it does not send, as a proxy forwarding none in chunks does
+        MockHttpRequest request = MockHttpRequest.create("POST", "example.company.com/service");
+        request.header("Transfer-Encoding", "chunked").contentType(TEXT_PLAIN_TYPE);
+        PreMatchContainerRequestContext requestContext = new PreMatchContainerRequestContext(request);
+        loggingFilter.filter(requestContext);
+        assertEquals(List.of(), getReceivedMessages());
+
+        // When
+        loggingFilter.aroundReadFrom(readerContext(requestContext, InputStream.nullInputStream(), InputStream::readAllBytes));
+
+        // Then: before the resource method runs, and not once more when it is answered
+        assertEquals(List.of("Received POST /service"), getReceivedMessages());
+        loggingFilter.filter(requestContext, getEmptyResponseContext(requestContext));
+        assertEquals(List.of("Received POST /service"), getReceivedMessages());
+    }
+
     @Test
     @DisplayName("Check a body read after the request was logged without one is still logged")
     void checkBodyLoggedAfterRequestLoggedWithoutOne() throws Exception {
-        // Whether a request has a body is decided before it is read, by some containers from its
-        // Content-Type header alone: a body sent without one is announced as absent at once, then read by
-        // the resource method after all, and that body is precisely what the first line lacked
+        // Whether a request has a body is decided from its headers, before it is read: HTTP/2 lets a client
+        // send one no header announces, which the resource method reads after all, and that body is precisely
+        // what the first line lacked
         setupTest(AnnotatedResource.class, "bodyAsLog");
 
         // Given
