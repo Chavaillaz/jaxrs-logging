@@ -92,6 +92,7 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         dispatcher.getRegistry().addPerRequestResource(PlainResource.class);
         dispatcher.getRegistry().addPerRequestResource(ConcreteResource.class);
         dispatcher.getRegistry().addPerRequestResource(UploadResource.class);
+        dispatcher.getRegistry().addPerRequestResource(SecretResource.class);
     }
 
     /**
@@ -379,6 +380,24 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
     }
 
     @Test
+    @DisplayName("Check the secrets of bodies without a content type are not logged, no filter being able to mask them")
+    void checkSecretsOfUntypedBodiesNotLogged() throws Exception {
+        // Given: a client sending no content type, to a resource declaring none
+        MockHttpRequest request = MockHttpRequest.post("/secrets")
+                .content("{\"secret-code\": \"hunter2\"}".getBytes(UTF_8));
+
+        // When
+        MockHttpResponse response = invoke(request);
+
+        // Then: dropped, rather than logged as the hexadecimal they are rendered as without a filter
+        assertEquals("{\"secret-code\": \"hunter2\"}", response.getContentAsString());
+        assertNotNull(listAppender.findFirstMessage(
+                "Received POST /secrets" + LF + "[body dropped: its filters cannot read */*, 26 bytes]"));
+        assertTrue(processed().getMessage().getFormattedMessage()
+                .endsWith(LF + "[body dropped: its filters cannot read application/octet-stream, 26 bytes]"));
+    }
+
+    @Test
     @DisplayName("Check a body the resource reads through a reader is logged")
     void checkBodyReadThroughReaderLogged() throws Exception {
         // When
@@ -621,6 +640,17 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
             try (upload) {
                 return "text " + upload.read();
             }
+        }
+
+    }
+
+    @Path("/secrets")
+    @Logged(@LoggedBody(value = LOG, filters = SensitiveBodyFilter.class))
+    public static class SecretResource {
+
+        @POST
+        public String create(String secret) {
+            return secret;
         }
 
     }
