@@ -16,6 +16,10 @@ import java.util.regex.Pattern;
  * new RegexMaskingBodyFilter("\\b([A-Z]{2}\\d{2}[A-Z0-9]{10,30})\\b", 1);
  * }</pre>
  * Anything outside the captured group is left as it is, so the logs still show what was masked and where.
+ * <p>
+ * A body can be long, and {@link java.util.regex} recurses once per repetition of a group: {@code (\\.|[^"])*}
+ * overflows the stack after a few thousand characters, which drops the body. Repeat a character class instead,
+ * such as {@code [^"]*}, or make the quantifier of the group possessive, as in {@code (\\.|[^"])*+}.
  *
  * @see JsonMaskingBodyFilter
  * @see FormMaskingBodyFilter

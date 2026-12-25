@@ -23,10 +23,11 @@ public class JsonMaskingBodyFilter extends MaskingBodyFilter {
 
     /**
      * Matches a JSON scalar: a string with its escapes, a number, or a literal. A string is matched as runs of
-     * plain characters between escapes, as {@link java.util.regex} recurses once per repetition of a group, which
-     * overflows the stack on a long value, and ends at the end of the body too, for a value cut short.
+     * plain characters between escapes, repeated by a possessive quantifier: {@link java.util.regex} recurses once
+     * per repetition of a group it may have to give back, which overflows the stack on a long value. It ends at the
+     * end of the body too, for a value cut short.
      */
-    private static final String SCALAR = "\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*(?:\"|\\\\?\\z)|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false|null";
+    private static final String SCALAR = "\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*+(?:\"|\\\\?\\z)|-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false|null";
 
     /**
      * Creates a filter masking the given properties with {@link #DEFAULT_MASK}.
