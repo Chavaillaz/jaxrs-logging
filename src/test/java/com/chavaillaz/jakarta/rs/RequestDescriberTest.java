@@ -7,14 +7,17 @@ import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_URI;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESOURCE_CLASS;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESOURCE_METHOD;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.HEADER;
+import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.QUERY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import java.lang.reflect.Method;
 import java.util.EnumMap;
@@ -108,6 +111,121 @@ class RequestDescriberTest {
 
         // Then
         assertEquals(described, fields.get(REQUEST_URI));
+    }
+
+    /**
+     * Describes the path of a request, for which a parameter of the path is sensitive when its name says so.
+     *
+     * @param path       The decoded path, as a container gives it
+     * @param parameters The decoded path parameters, as a container gives them
+     * @return The path described
+     */
+    static String describePath(String path, Map<String, List<String>> parameters) {
+        MultivaluedMap<String, String> pathParameters = new MultivaluedHashMap<>();
+        pathParameters.putAll(parameters);
+        UriInfo uriInfo = mock(UriInfo.class);
+        doReturn(path).when(uriInfo).getPath();
+        doReturn(pathParameters).when(uriInfo).getPathParameters();
+        doReturn(new MultivaluedHashMap<>()).when(uriInfo).getQueryParameters();
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        doReturn(uriInfo).when(request).getUriInfo();
+        Map<LoggedField, String> fields = new EnumMap<>(LoggedField.class);
+        new RequestDescriber((type, name) -> type == PATH && name.startsWith("secret"))
+                .describe(request, resource(null, null), "abc-123", fields::put);
+        return fields.get(REQUEST_URI);
+    }
+
+    @ParameterizedTest(name = "{0} holding {1}")
+    @CsvSource(delimiter = '|', value = {
+            "/reset/SECRET         | SECRET              | /reset/***",
+            "reset/SEC RET/        | SEC RET             | /reset/***/",
+            "/reset/SEC;RET        | SEC;RET             | /reset/***",
+            "/reset/$1.*           | $1.*                | /reset/***",
+            "/files/SEC/RET        | SEC/RET             | /files/***",
+            "/parts/42-SECRET.pdf  | SECRET              | /parts/42-***.pdf",
+            // Wherever the path holds it, however often
+            "/links/SECRET/xSECRET | SECRET              | /links/***/x***",
+            "/links/xSECSECSEC     | SECSEC              | /links/x***",
+            // A short one where it stands alone, unless it does nowhere
+            "/patients/1/visits/11 | 1                   | /patients/***/visits/11",
+            "/bills/42/bill-42.pdf | 42                  | /bills/***/bill-***.pdf",
+            "/2/articles/2         | 2                   | /***/articles/***",
+            "/articles/v2          | 2                   | /articles/v***",
+            "/x123/123             | 123                 | /x123/***",
+            "/x1234/1234           | 1234                | /x***/***",
+            // Over several segments, whose matrix parameters only Apache CXF leaves in the value
+            "files/SEC;v=1/RET;v=2 | SEC;v=1/RET;v=2     | /files/***",
+            "/files/SEC;v=1/RET    | SEC/RET             | /***",
+            "/files/SEC;v=SEC/RET  | SEC/RET             | /***",
+            "/files/SEC/RET;v=1    | SEC/RET             | /files/***;v=1"
+    })
+    @DisplayName("Check the value of a path parameter reported as sensitive is masked in the path")
+    void checkSensitivePathParameterMasked(String path, String secret, String described) {
+        assertEquals(described, describePath(path, Map.of("secret", List.of(secret))));
+    }
+
+    @Test
+    @DisplayName("Check the path parameters reported as sensitive are all masked, and only those")
+    void checkSensitivePathParametersMasked() {
+        // One value holding another, a parameter matched twice and one matching nothing
+        assertEquals("/users/jane/***/***/***", describePath("/users/jane/SECRET/SECRET-2/SECRET-3", Map.of(
+                "user", List.of("jane"),
+                "secret", List.of("SECRET"),
+                "secrets", List.of("SECRET-3", "SECRET-2"),
+                "secret-suffix", List.of(""))));
+    }
+
+    @Test
+    @DisplayName("Check a path too long to be searched is masked as a whole when it holds a sensitive parameter")
+    void checkLongPathMasked() {
+        String token = "SECRET".repeat(400);
+
+        assertEquals("/***", describePath("/reset/" + token, Map.of("secret", List.of(token))));
+        assertEquals("/reset/" + token, describePath("/reset/" + token, Map.of("token", List.of(token))));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+            "/list;access_token=SECRET              | /list;access_token=***",
+            "/list;topic=news;access_token=SECRET/  | /list;topic=news;access_token=***/",
+            "/a;access_token=SECRET;b/list;c=1;c=2  | /a;access_token=***;b/list;c=1;c=2",
+            "/list;access_token=A;access_token=B=C  | /list;access_token=***;access_token=***",
+            "/list;access%5Ftoken=SECRET            | /list;access_token=***",
+            "/list;access_token=;topic=news         | /list;access_token=;topic=news",
+            // Nothing tells where the value ends once decoded
+            "/list;access_token=SEC%2FRET%3bX/42    | /list;access_token=***",
+            "/list;access_token=SEC%2FRET/42        | /list;access_token=***",
+            "/list;access_token=%3BSECRET;topic=news | /list;access_token=***",
+            "/list;topic=a%2Fb/42                   | /list;topic=a/b/42"
+    })
+    @DisplayName("Check the value of a matrix parameter reported as sensitive is masked in the path")
+    void checkSensitiveMatrixParameterMasked(String uri, String described) throws Exception {
+        assertEquals(described, describe("GET", uri, resource(null, null)).get(REQUEST_URI));
+    }
+
+    @Test
+    @DisplayName("Check a sensitive matrix parameter is masked when the container cannot give the URI of the request")
+    void checkMatrixParameterMaskedWithoutUri() {
+        // Given: characters a URI does not allow, which the container only finds out about once asked for one
+        UriInfo uriInfo = mock(UriInfo.class);
+        doReturn("/list;access_token=SEC|RET/42").when(uriInfo).getPath();
+        doThrow(new IllegalArgumentException("Illegal character")).when(uriInfo).getRequestUri();
+
+        // When, then: up to the end, nothing telling which separators the client encoded
+        assertEquals("/list;access_token=***", describer.describePath(uriInfo));
+    }
+
+    @Test
+    @DisplayName("Check a matrix parameter is masked when a path parameter of its name would be")
+    void checkMatrixParameterMaskedAsPathParameter() throws Exception {
+        RequestDescriber pathOnly = new RequestDescriber((type, name) -> type == PATH && "code".equals(name));
+        Map<LoggedField, String> fields = new EnumMap<>(LoggedField.class);
+
+        pathOnly.describe(new PreMatchContainerRequestContext(MockHttpRequest.get("/list;code=SECRET?code=1")),
+                resource(null, null), "abc-123", fields::put);
+
+        assertEquals("/list;code=***", fields.get(REQUEST_URI));
+        assertEquals("code=1", fields.get(REQUEST_PARAMETERS));
     }
 
     @Test

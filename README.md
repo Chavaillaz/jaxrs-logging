@@ -348,17 +348,37 @@ LoggedFeatureConfiguration.builder()
         .build();
 ```
 
+The path of a request is logged too, and the application names its parameters, not its callers: none is masked
+unless you declare it. Its value is then masked wherever the path holds it, in the lines as in `request-uri`:
+
+```java
+LoggedFeatureConfiguration.builder()
+        .sensitiveParameters((type, name) -> isCredential(type, name)
+                || (type == PATH && "token".equals(name)))
+        .build();
+```
+
+```
+Processed POST /reset/*** with status 200 in 12ms
+```
+
+A value of up to three characters is only masked where it stands alone (`/patients/***/visits/11`), and a path
+is masked as a whole (`/***`) when it does not hold the value as it is, or exceeds 2048 characters. A matrix
+parameter (`/articles;jsessionid=...`) is masked when a query or a path parameter of its name would be, so the
+well-known credential names are by default.
+
 The same goes for the calls logged by [LoggedClientFeature](#client-calls), which log the URI of each call whole:
-the value of the same query parameters is masked, and so is the user information a URI may embed, which is
-either a credential or the name going with one:
+the value of the same query and matrix parameters is masked, and so is the user information a URI may embed,
+which is either a credential or the name going with one:
 
 ```
 Calling GET https://***@service.company.com/article?topic=news&access_token=***
 ```
 
-The builder of the client feature takes a `sensitiveParameters` predicate as well, asked about the query
-parameters of each call: give it the one of your server configuration, or one of its own for the services your
-application calls, such as the key a partner API expects in its query string.
+The builder of the client feature takes a `sensitiveParameters` predicate as well, asked about the query and
+matrix parameters of each call: give it the one of your server configuration, or one of its own for the
+services your application calls, such as the key a partner API expects in its query string. The other parameters
+of a path are logged as they are: a call holds its URI, not the template it was made from.
 
 ## Body filters
 

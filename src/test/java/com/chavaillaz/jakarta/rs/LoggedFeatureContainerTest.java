@@ -10,6 +10,7 @@ import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_METHOD;
 import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_URI;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_STATUS;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.HEADER;
+import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
 import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.commons.lang3.StringUtils.LF;
@@ -24,6 +25,7 @@ import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.container.AsyncResponse;
@@ -343,6 +345,26 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
     }
 
     @Test
+    @DisplayName("Check a path parameter configured as sensitive is masked in every line and in MDC")
+    void checkSensitivePathParameterMasked() throws Exception {
+        // Given
+        Dispatcher configured = dispatcherWith(LoggedFeatureConfiguration.builder()
+                .sensitiveParameters((type, name) -> type == PATH && "token".equals(name))
+                .build(), ResetResource.class);
+
+        // When
+        MockHttpResponse response = invoke(configured, MockHttpRequest.post("/reset/SEC%52ET%20TOKEN/steps/2")
+                .contentType(TEXT_PLAIN)
+                .content("hello".getBytes(UTF_8)));
+
+        // Then
+        assertEquals("reset SECRET TOKEN", response.getContentAsString());
+        assertEquals("Received POST /reset/***/steps/2" + LF + "hello", received().getMessage().getFormattedMessage());
+        assertTrue(processed().getMessage().getFormattedMessage().startsWith("Processed POST /reset/***/steps/2 with status 200"));
+        assertEquals("/reset/***/steps/2", processed().getContextData().getValue("request-uri"));
+    }
+
+    @Test
     @DisplayName("Check a body the resource reads as a stream is logged once read, and its capture released")
     void checkStreamedBodyLogged() throws Exception {
         // Given: captures counting what reaches them once released
@@ -640,6 +662,20 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
             try (upload) {
                 return "text " + upload.read();
             }
+        }
+
+    }
+
+    @Path("/reset/{token}")
+    @Logged(@LoggedBody(value = LOG, directions = REQUEST))
+    public static class ResetResource {
+
+        @POST
+        @Path("/steps/{step}")
+        @Consumes(TEXT_PLAIN)
+        @Produces(TEXT_PLAIN)
+        public String reset(@PathParam("token") String token, String confirmation) {
+            return "reset " + token;
         }
 
     }

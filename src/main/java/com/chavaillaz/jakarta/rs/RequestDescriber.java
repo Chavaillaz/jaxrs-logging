@@ -6,10 +6,12 @@ import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_PARAMETERS;
 import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_URI;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESOURCE_CLASS;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESOURCE_METHOD;
+import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.QUERY;
 import static com.chavaillaz.jakarta.rs.filter.MaskingBodyFilter.DEFAULT_MASK;
 import static com.chavaillaz.jakarta.rs.internal.Sanitizer.requestIdOf;
 import static com.chavaillaz.jakarta.rs.internal.Sanitizer.sanitize;
+import static java.lang.Character.isLetterOrDigit;
 import static java.util.Map.Entry.comparingByKey;
 import static java.util.stream.Collectors.joining;
 import static org.apache.commons.lang3.StringUtils.EMPTY;
@@ -19,12 +21,16 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.UriInfo;
 import java.lang.reflect.Method;
+import java.util.BitSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+import org.apache.commons.lang3.StringUtils;
 import org.jspecify.annotations.Nullable;
 
 import com.chavaillaz.jakarta.rs.LoggedMapping.MappingType;
@@ -36,8 +42,8 @@ import com.chavaillaz.jakarta.rs.internal.Sanitizer;
  * <p>
  * All of it but the resource comes from the client, and is treated as such: whatever reaches the logs is
  * sanitized first (see {@link Sanitizer#sanitize(String)}), the identifier a client supplies is bounded
- * (see {@link Sanitizer#requestIdOf(String)}), and the value of a query parameter carrying a credential is
- * masked.
+ * (see {@link Sanitizer#requestIdOf(String)}), and the value of a parameter reported as sensitive is masked, in
+ * the query as in the path.
  */
 final class RequestDescriber {
 
@@ -52,6 +58,34 @@ final class RequestDescriber {
      * character. A value may hold {@code =}, a parameter being split at the first one.
      */
     private static final String VALUE_SEPARATORS = "%&";
+
+    /**
+     * Matrix parameter of a path, its value ending with the segment it belongs to or where another parameter
+     * starts.
+     */
+    private static final Pattern MATRIX_PARAMETER = Pattern.compile(";([^;/=]*)=([^;/]*)");
+
+    /**
+     * All the matrix parameters of a segment of a path.
+     */
+    private static final Pattern MATRIX_PARAMETERS = Pattern.compile(";[^/]*");
+
+    /**
+     * Character ending the value of a matrix parameter, as a client sends it when the value holds it.
+     */
+    private static final Pattern ENCODED_SEPARATOR = Pattern.compile("%(?:2[Ff]|3[Bb])");
+
+    /**
+     * Length up to which the value of a path parameter may well be part of another word of the path, as the
+     * {@code 1} of {@code /patients/1/visits/11}.
+     */
+    private static final int SHORT_VALUE_LENGTH = 3;
+
+    /**
+     * Length of the longest path searched for the value of a path parameter, a client being able to choose both so
+     * that the search takes a time growing with the square of that length.
+     */
+    private static final int SEARCHED_PATH_LENGTH = 2048;
 
     private final BiPredicate<MappingType, String> sensitive;
 
@@ -78,7 +112,7 @@ final class RequestDescriber {
     void describe(ContainerRequestContext request, ResourceInfo resource, @Nullable String requestId, BiConsumer<LoggedField, @Nullable String> output) {
         UriInfo uriInfo = request.getUriInfo();
         output.accept(REQUEST_ID, requestIdOf(requestId));
-        output.accept(REQUEST_URI, sanitize(pathOf(uriInfo)));
+        output.accept(REQUEST_URI, sanitize(describePath(uriInfo)));
         output.accept(REQUEST_PARAMETERS, sanitize(describeQuery(uriInfo.getQueryParameters())));
         output.accept(REQUEST_METHOD, sanitize(request.getMethod()));
         Class<?> resourceClass = resource.getResourceClass();
@@ -101,6 +135,144 @@ final class RequestDescriber {
     private static String pathOf(UriInfo uriInfo) {
         String path = uriInfo.getPath();
         return path.startsWith("/") ? path : "/" + path;
+    }
+
+    /**
+     * Renders the path of the given request, masking the values of the sensitive parameters it holds. They are
+     * looked for in its text, as nothing in JAX-RS tells where a parameter stands in it. A path holding none is
+     * rendered as it is.
+     *
+     * @param uriInfo The URI information of the request
+     * @return The rendered path, starting with a slash
+     */
+    String describePath(UriInfo uriInfo) {
+        String path = pathOf(uriInfo);
+        BitSet masked = new BitSet();
+        markMatrixParameters(uriInfo, path, masked);
+        markPathParameters(uriInfo, path, masked);
+        if (masked.isEmpty()) {
+            return path;
+        }
+
+        StringBuilder rendered = new StringBuilder(path.length());
+        int position = 0;
+        for (int start = masked.nextSetBit(0); start >= 0; start = masked.nextSetBit(position)) {
+            rendered.append(path, position, start).append(DEFAULT_MASK);
+            position = masked.nextClearBit(start);
+        }
+        return rendered.append(path, position, path.length()).toString();
+    }
+
+    /**
+     * Marks the values of the sensitive matrix parameters ({@code ;name=value}) of the given path. Callers and
+     * containers name them as they do query parameters, and they belong to the path: one is sensitive when a
+     * parameter of its name would be in either.
+     *
+     * @param uriInfo The URI information of the request
+     * @param path    The path of the request, decoded
+     * @param masked  The characters of the path to mask, completed by this method
+     */
+    private void markMatrixParameters(UriInfo uriInfo, String path, BitSet masked) {
+        if (path.indexOf(';') < 0) {
+            return;
+        }
+        boolean separatorEncoded = mayHoldEncodedSeparator(uriInfo);
+        Matcher parameter = MATRIX_PARAMETER.matcher(path);
+        while (parameter.find()) {
+            String name = parameter.group(1);
+            if (sensitive.test(QUERY, name) || sensitive.test(PATH, name)) {
+                if (separatorEncoded) {
+                    // Decoded, one the value holds reads as its end: the value may go on until the end of the path
+                    masked.set(parameter.start(2), path.length());
+                    return;
+                }
+                masked.set(parameter.start(2), parameter.end(2));
+            }
+        }
+    }
+
+    /**
+     * Indicates whether the client may have encoded a separator in the path of the given request, as part of a
+     * value.
+     *
+     * @param uriInfo The URI information of the request
+     * @return {@code true} if it did, or if nothing tells, {@code false} otherwise
+     */
+    private static boolean mayHoldEncodedSeparator(UriInfo uriInfo) {
+        try {
+            return ENCODED_SEPARATOR.matcher(uriInfo.getRequestUri().getRawPath()).find();
+        } catch (RuntimeException e) {
+            // Characters a URI does not allow, which some containers accept until they are asked for one
+            return true;
+        }
+    }
+
+    /**
+     * Marks the values of the sensitive path parameters in the given path.
+     *
+     * @param uriInfo The URI information of the request
+     * @param path    The path of the request, decoded
+     * @param masked  The characters of the path to mask, completed by this method
+     */
+    private void markPathParameters(UriInfo uriInfo, String path, BitSet masked) {
+        Map<String, List<String>> parameters = uriInfo.getPathParameters();
+        if (parameters == null) {
+            // Not from a container, but from a test of the application mocking the request
+            return;
+        }
+        parameters.forEach((name, values) -> {
+            if (sensitive.test(PATH, name)) {
+                values.stream()
+                        .filter(StringUtils::isNotEmpty)
+                        .forEach(value -> markValue(value, path, masked));
+            }
+        });
+    }
+
+    /**
+     * Marks the given value wherever the given path holds it. The whole path is marked when it is too long to be
+     * searched, or does not hold the value as it is: a value going over several segments comes without the matrix
+     * parameters between them, except from Apache CXF.
+     * <p>
+     * A short value is only marked where it stands alone, provided it does somewhere: marked as well in the
+     * words of the path, which are no secret, it would be given away by them.
+     *
+     * @param value  The value to mask, decoded
+     * @param path   The path of the request, decoded
+     * @param masked The characters of the path to mask, completed by this method
+     */
+    private static void markValue(String value, String path, BitSet masked) {
+        // Without the matrix parameters, a copy of the value in one of them not being where it stands
+        String segments = value.indexOf(';') < 0 ? MATRIX_PARAMETERS.matcher(path).replaceAll(";") : path;
+        if (path.length() > SEARCHED_PATH_LENGTH || !segments.contains(value)) {
+            masked.set(1, path.length());
+            return;
+        }
+
+        BitSet everywhere = new BitSet();
+        BitSet alone = new BitSet();
+        for (int start = path.indexOf(value); start >= 0; start = path.indexOf(value, start + 1)) {
+            int end = start + value.length();
+            everywhere.set(start, end);
+            if (value.length() <= SHORT_VALUE_LENGTH && isAlone(path, start, end)) {
+                alone.set(start, end);
+            }
+        }
+        masked.or(alone.isEmpty() ? everywhere : alone);
+    }
+
+    /**
+     * Indicates whether a part of the given path stands alone, neither preceded nor followed by a letter or a
+     * digit.
+     *
+     * @param path  The path of the request, decoded
+     * @param start The index of the first character of the part
+     * @param end   The index following its last character
+     * @return {@code true} if the part stands alone, {@code false} otherwise
+     */
+    private static boolean isAlone(String path, int start, int end) {
+        return (start == 0 || !isLetterOrDigit(path.charAt(start - 1)))
+                && (end == path.length() || !isLetterOrDigit(path.charAt(end)));
     }
 
     /**

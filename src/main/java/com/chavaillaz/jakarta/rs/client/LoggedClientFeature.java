@@ -4,6 +4,7 @@ import static com.chavaillaz.jakarta.rs.LoggedBody.LogType.LOG;
 import static com.chavaillaz.jakarta.rs.LoggedFeature.REQUEST_ID_HEADER;
 import static com.chavaillaz.jakarta.rs.LoggedFeatureConfiguration.levelOf;
 import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_ID;
+import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.QUERY;
 import static com.chavaillaz.jakarta.rs.capture.LoggedBodyCapture.DEFAULT_LIMIT;
 import static com.chavaillaz.jakarta.rs.filter.MaskingBodyFilter.DEFAULT_MASK;
@@ -17,6 +18,7 @@ import static java.util.Arrays.asList;
 import static java.util.Arrays.stream;
 import static java.util.Objects.requireNonNull;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
+import static java.util.regex.Matcher.quoteReplacement;
 import static java.util.stream.Collectors.joining;
 import static org.apache.commons.lang3.StringUtils.LF;
 import static org.apache.commons.lang3.StringUtils.isBlank;
@@ -44,6 +46,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.IntFunction;
+import java.util.regex.Pattern;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -91,6 +94,12 @@ import com.chavaillaz.jakarta.rs.internal.LoggingGuard;
 public final class LoggedClientFeature implements Feature {
 
     private static final Logger log = LoggerFactory.getLogger(LoggedClientFeature.class);
+
+    /**
+     * Matrix parameter of a path, its value ending with the segment it belongs to or where another parameter
+     * starts.
+     */
+    private static final Pattern MATRIX_PARAMETER = Pattern.compile(";([^;/=]*)=([^;/]+)");
 
     /**
      * Name of the request property holding the moment the call started, to compute its duration.
@@ -242,11 +251,14 @@ public final class LoggedClientFeature implements Feature {
         }
 
         /**
-         * Sets which query parameters of the calls have their value masked, as
+         * Sets which parameters of the calls have their value masked, as
          * {@link LoggedFeatureConfiguration.Builder#sensitiveParameters(BiPredicate)} does for the requests
-         * received, so both can be given the same predicate, asked about the {@link MappingType#QUERY} parameters
-         * of each call by their decoded name. Defaults to {@link LoggedFeatureConfiguration#isCredential}, to
-         * compose with, for example to mask the key a partner API expects in its query string:
+         * received, so both can be given the same predicate, asked by their decoded name about the query
+         * parameters of each call, and about the matrix parameters of its path ({@code ;name=value}) as both a
+         * {@link MappingType#QUERY} and a {@link MappingType#PATH} parameter. The other parameters of a path are
+         * not known here: a call holds its URI, not the template it was made from. Defaults to
+         * {@link LoggedFeatureConfiguration#isCredential}, to compose with, for example to mask the key a partner
+         * API expects in its query string:
          * <pre>{@code
          * .sensitiveParameters((type, name) -> isCredential(type, name) || "partner-key".equalsIgnoreCase(name))
          * }</pre>
@@ -476,9 +488,9 @@ public final class LoggedClientFeature implements Feature {
 
     /**
      * Renders the given URI as it is logged, the credentials it carries masked: its user information as a
-     * whole ({@code https://user:secret@host}), and the value of the query parameters the configuration reports as
-     * sensitive (see {@link Builder#sensitiveParameters(BiPredicate)}), their name visible. The rest is left as
-     * given.
+     * whole ({@code https://user:secret@host}), and the value of the query and matrix parameters the configuration
+     * reports as sensitive (see {@link Builder#sensitiveParameters(BiPredicate)}), their name visible. The rest is
+     * left as given.
      *
      * @param uri The URI of the call
      * @return The URI as it must be logged
@@ -488,7 +500,7 @@ public final class LoggedClientFeature implements Feature {
         // Found at the last '@' of the authority rather than through getRawUserInfo(), null for an authority
         // java.net.URI cannot parse as a host and a port, a host name with an underscore as containers have
         int userInfoEnd = authority == null ? -1 : authority.lastIndexOf('@');
-        if (uri.isOpaque() || (userInfoEnd < 0 && uri.getRawQuery() == null)) {
+        if (uri.isOpaque() || (userInfoEnd < 0 && uri.getRawQuery() == null && uri.getRawPath().indexOf(';') < 0)) {
             // Nothing to mask, as for almost every call
             return uri.toString();
         }
@@ -502,7 +514,7 @@ public final class LoggedClientFeature implements Feature {
                     ? authority
                     : DEFAULT_MASK + authority.substring(userInfoEnd));
         }
-        rendered.append(uri.getRawPath());
+        rendered.append(maskPath(uri.getRawPath()));
         if (uri.getRawQuery() != null) {
             rendered.append('?').append(maskQuery(uri.getRawQuery()));
         }
@@ -510,6 +522,22 @@ public final class LoggedClientFeature implements Feature {
             rendered.append('#').append(uri.getRawFragment());
         }
         return rendered.toString();
+    }
+
+    /**
+     * Masks the value of the matrix parameters ({@code ;name=value}) of the given raw path the configuration
+     * reports as sensitive, being asked about each as a parameter of the query and as one of the path.
+     *
+     * @param rawPath The path of a URI, still encoded
+     * @return The path with the values of its sensitive matrix parameters masked
+     */
+    private String maskPath(String rawPath) {
+        return MATRIX_PARAMETER.matcher(rawPath).replaceAll(parameter -> {
+            String name = parameter.group(1);
+            return quoteReplacement(isSensitive(QUERY, name) || isSensitive(PATH, name)
+                    ? ";" + name + "=" + DEFAULT_MASK
+                    : parameter.group());
+        });
     }
 
     /**
@@ -522,12 +550,26 @@ public final class LoggedClientFeature implements Feature {
         return stream(rawQuery.split("&", -1))
                 .map(parameter -> {
                     int separator = parameter.indexOf('=');
-                    // Decoded to be compared, which cannot fail on the raw query of a java.net.URI
-                    return separator >= 0 && sensitiveParameters.test(QUERY, URLDecoder.decode(parameter.substring(0, separator), UTF_8))
+                    return separator >= 0 && isSensitive(QUERY, parameter.substring(0, separator))
                             ? parameter.substring(0, separator + 1) + DEFAULT_MASK
                             : parameter;
                 })
                 .collect(joining("&"));
+    }
+
+    /**
+     * Indicates whether the configuration reports the given parameter as sensitive, which it is as well when the
+     * configuration fails to tell.
+     *
+     * @param type    The type of the parameter
+     * @param rawName The name of the parameter, still encoded
+     * @return {@code true} if its value must be masked, {@code false} otherwise
+     */
+    private boolean isSensitive(MappingType type, String rawName) {
+        // Decoded to be compared, which cannot fail on a part of a java.net.URI
+        String name = URLDecoder.decode(rawName, UTF_8);
+        return LoggingGuard.safely(log, "Unable to tell whether a parameter is sensitive, its value is kept out of the logs",
+                () -> sensitiveParameters.test(type, name), true);
     }
 
     /**

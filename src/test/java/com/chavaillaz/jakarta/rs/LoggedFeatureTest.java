@@ -1412,6 +1412,30 @@ class LoggedFeatureTest extends AbstractFilterTest {
     }
 
     @Test
+    @DisplayName("Check a parameter is masked when the configuration fails to tell whether it is sensitive")
+    void checkFailingSensitiveParameters() throws Exception {
+        setupTest(AnnotatedResource.class, "noBodyLogging");
+
+        // Given
+        MethodFilter configuredFilter = filterWith(LoggedFeatureConfiguration.builder()
+                .sensitiveParameters((type, name) -> {
+                    throw new IllegalStateException("Unexpected " + name);
+                })
+                .build());
+        PreMatchContainerRequestContext requestContext = new PreMatchContainerRequestContext(
+                MockHttpRequest.create("GET", "/service;v=1?topic=news"));
+
+        // When
+        configuredFilter.filter(requestContext);
+
+        // Then: reported, the rest of the request being described all the same
+        assertEquals("/service;v=***", getMdc(REQUEST_URI));
+        assertEquals("topic=***", getMdc(REQUEST_PARAMETERS));
+        assertEquals("GET", getMdc(REQUEST_METHOD));
+        assertNotNull(listAppender.findFirstMessage("Unable to tell whether a parameter is sensitive"));
+    }
+
+    @Test
     @DisplayName("Check completing the request twice only logs and cleans up MDC once")
     void checkLogResponseIsIdempotent() throws Exception {
         // Guards against a request being completed twice, in case a future JAX-RS edge case (exception
