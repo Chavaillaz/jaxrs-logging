@@ -52,7 +52,9 @@ import com.chavaillaz.jakarta.rs.internal.Sanitizer;
  * }
  * }</pre>
  * The resolver is asked for the class of the feature, and the default configuration applies when it resolves
- * none (see {@link #defaults()}). An application registering its providers explicitly passes the
+ * none (see {@link #defaults()}). One that fails is asked again, every ten seconds at most: until it succeeds,
+ * the default configuration applies with the value of every parameter masked, as nothing tells which ones the
+ * application keeps out of its logs. An application registering its providers explicitly passes the
  * configuration to {@link LoggedFeature#LoggedFeature(LoggedFeatureConfiguration)} instead.
  * <p>
  * It applies to every resource the feature logs, what varies from one to another being declared on the

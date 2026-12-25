@@ -5,6 +5,8 @@ import static jakarta.ws.rs.Priorities.HEADER_DECORATOR;
 import static jakarta.ws.rs.RuntimeType.SERVER;
 import static jakarta.ws.rs.core.MediaType.WILDCARD_TYPE;
 import static java.util.Objects.requireNonNull;
+import static java.util.Objects.requireNonNullElse;
+import static java.util.concurrent.TimeUnit.SECONDS;
 
 import jakarta.ws.rs.ConstrainedTo;
 import jakarta.ws.rs.Priorities;
@@ -20,6 +22,7 @@ import jakarta.ws.rs.ext.Providers;
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
+import java.util.function.LongSupplier;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -67,6 +70,20 @@ public class LoggedFeature implements DynamicFeature {
     public static final String REQUEST_ID_HEADER = "X-Request-ID";
 
     /**
+     * Nanoseconds a configuration that could not be looked up is not looked up again for, an application unable
+     * to give it being neither asked nor reported for every request.
+     */
+    private static final long LOOK_UP_PAUSE = SECONDS.toNanos(10);
+
+    /**
+     * What a feature works with as long as its configuration cannot be looked up: the default one, but keeping
+     * every parameter out of the logs, as nothing tells which ones the application does.
+     */
+    private static final Setup FALLBACK = Setup.of(LoggedFeatureConfiguration.builder()
+            .sensitiveParameters((type, name) -> true)
+            .build());
+
+    /**
      * Resolves the configuration of the resource methods, instantiating the body filters they name once.
      */
     private final MethodResolver resolver = new MethodResolver();
@@ -78,6 +95,17 @@ public class LoggedFeature implements DynamicFeature {
     private final AtomicReference<@Nullable Setup> setup = new AtomicReference<>();
 
     /**
+     * Moment the configuration may be looked up again from, by the {@link #clock}, {@code null} as long as no
+     * look-up failed.
+     */
+    private final AtomicReference<@Nullable Long> nextLookUp = new AtomicReference<>();
+
+    /**
+     * Tells the time in nanoseconds since an arbitrary moment, for the tests to let it pass.
+     */
+    LongSupplier clock = System::nanoTime;
+
+    /**
      * Provides the context resolvers the configuration is looked up with, {@code null} for a runtime injecting
      * them into the filters this feature registers only, and outside a container.
      */
@@ -87,8 +115,8 @@ public class LoggedFeature implements DynamicFeature {
     /**
      * Creates a feature configured the way the application declares, through a provider of
      * {@code ContextResolver<LoggedFeatureConfiguration>} asked for the class of the feature as the first
-     * request is logged, and with the default configuration if it declares none (see
-     * {@link LoggedFeatureConfiguration#defaults()}).
+     * request is logged - and again later if it fails - and with the default configuration if it declares none
+     * (see {@link LoggedFeatureConfiguration#defaults()}).
      */
     public LoggedFeature() {
         // Configured as the first request is logged, see getSetup(Providers)
@@ -143,6 +171,10 @@ public class LoggedFeature implements DynamicFeature {
     /**
      * Gets what this feature works with, made from the configuration the application declares the first time
      * it is asked for, when the feature was not constructed with one.
+     * <p>
+     * A look-up that fails is reported rather than allowed to fail a request, and settles nothing: the
+     * {@link #FALLBACK} is returned until one succeeds, the next being made once the {@link #LOOK_UP_PAUSE} is
+     * over. A request is therefore to be logged with what it started with, rather than asking for it again.
      *
      * @param injected The context resolvers the runtime injected into the filter asking, to look the
      *                 configuration up with when it injected none into this feature
@@ -153,28 +185,39 @@ public class LoggedFeature implements DynamicFeature {
         if (current != null) {
             return current;
         }
-        // Threads logging their first requests at once may each make one: they all go on with the first
-        Setup made = Setup.of(lookUpConfiguration(providers != null ? providers : injected));
-        return setup.compareAndSet(null, made) ? made : requireNonNull(setup.get());
+        long now = clock.getAsLong();
+        Long next = nextLookUp.get();
+        if (next != null && (now - next < 0 || !nextLookUp.compareAndSet(next, now + LOOK_UP_PAUSE))) {
+            // Failed lately, or being made again by another thread
+            return FALLBACK;
+        }
+        try {
+            // Threads logging their first requests at once may each make one: they all go on with the first
+            Setup made = Setup.of(lookUpConfiguration(providers != null ? providers : injected));
+            return setup.compareAndSet(null, made) ? made : requireNonNull(setup.get());
+        } catch (Exception | LinkageError e) {
+            // The first of these threads to fail reports it for the others
+            if (next != null || nextLookUp.compareAndSet(null, now + LOOK_UP_PAUSE)) {
+                LoggingGuard.report(log, "Unable to look up the configuration of the application, the default one is used "
+                        + "instead with every parameter masked, until it is looked up again in 10 seconds", e);
+            }
+            return requireNonNullElse(setup.get(), FALLBACK);
+        }
     }
 
     /**
-     * Looks up the configuration the application declares for this feature, falling back to the default one
-     * when it declares none, or when looking it up fails, which is reported rather than allowed to fail a
-     * request.
+     * Looks up the configuration the application declares for this feature, the default one when it declares
+     * none.
      *
      * @param available The context resolvers of the application, {@code null} if none were injected
      * @return The configuration of this feature
      */
     private LoggedFeatureConfiguration lookUpConfiguration(@Nullable Providers available) {
-        if (available == null) {
-            return LoggedFeatureConfiguration.defaults();
-        }
-        return LoggingGuard.safely(log, "Unable to look up the configuration of the application, the default one is used instead", () -> {
-            ContextResolver<LoggedFeatureConfiguration> resolver = available.getContextResolver(LoggedFeatureConfiguration.class, WILDCARD_TYPE);
-            LoggedFeatureConfiguration configuration = resolver == null ? null : resolver.getContext(getClass());
-            return configuration == null ? LoggedFeatureConfiguration.defaults() : configuration;
-        }, LoggedFeatureConfiguration.defaults());
+        ContextResolver<LoggedFeatureConfiguration> contextResolver = available == null
+                ? null
+                : available.getContextResolver(LoggedFeatureConfiguration.class, WILDCARD_TYPE);
+        LoggedFeatureConfiguration configuration = contextResolver == null ? null : contextResolver.getContext(getClass());
+        return configuration == null ? LoggedFeatureConfiguration.defaults() : configuration;
     }
 
     /**
