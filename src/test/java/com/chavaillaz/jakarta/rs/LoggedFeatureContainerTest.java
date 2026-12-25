@@ -12,6 +12,7 @@ import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_STATUS;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.HEADER;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
 import static jakarta.ws.rs.RuntimeType.SERVER;
+import static jakarta.ws.rs.core.MediaType.SERVER_SENT_EVENTS;
 import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.commons.lang3.StringUtils.LF;
@@ -36,6 +37,7 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.PreMatching;
 import jakarta.ws.rs.container.Suspended;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Feature;
 import jakarta.ws.rs.core.FeatureContext;
 import jakarta.ws.rs.core.Response;
@@ -43,12 +45,16 @@ import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.ws.rs.ext.ContextResolver;
 import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
+import jakarta.ws.rs.sse.Sse;
+import jakarta.ws.rs.sse.SseEventSink;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.Reader;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -319,10 +325,9 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
      * @param dispatcher The dispatcher serving the request
      */
     private static void leaveEntriesOnThread(Dispatcher dispatcher) throws Exception {
-        MockHttpRequest resumed = MockHttpRequest.get("/resumed").header(REQUEST_ID_HEADER, "abc-123").header("X-Tenant", "acme");
-        MockHttpResponse response = new MockHttpResponse();
-        resumed.setAsynchronousContext(new SynchronousExecutionContext((SynchronousDispatcher) dispatcher, resumed, response));
-        dispatcher.invoke(resumed, response);
+        MockHttpResponse response = serveAsynchronously(dispatcher, MockHttpRequest.get("/resumed")
+                .header(REQUEST_ID_HEADER, "abc-123")
+                .header("X-Tenant", "acme"));
         assertEquals(200, response.getStatus());
         assertEquals("abc-123", MDC.get("request-id"));
         assertEquals("acme", MDC.get("header-X-Tenant"));
@@ -689,6 +694,65 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         assertEquals(Level.INFO.name(), event.getLevel().name());
     }
 
+    @Test
+    @DisplayName("Check a method sending events keeps the entries of its request until it is done, but for those of the response")
+    void checkEntriesKeptWhileSendingEvents() throws Exception {
+        // Given: a method recording the context map it goes on with after each event
+        Dispatcher sending = dispatcherWith(LoggedFeatureConfiguration.defaults(), PlainResource.class);
+        EventResource resource = new EventResource();
+        sending.getRegistry().addSingletonResource(resource);
+
+        // When
+        MockHttpResponse response = serveAsynchronously(sending, MockHttpRequest.get("/events")
+                .header(REQUEST_ID_HEADER, "abc-123")
+                .header("X-Tenant", "acme"));
+
+        // Then: the request is logged with its first event, and the following ones are sent as part of it still
+        assertEquals(200, response.getStatus());
+        assertEquals("data: first\n\ndata: second", response.getContentAsString().strip());
+        assertEquals("abc-123", response.getOutputHeaders().getFirst(REQUEST_ID_HEADER));
+        assertEquals(1, lines("Processed"));
+        LogEvent event = processed();
+        String line = event.getMessage().getFormattedMessage();
+        assertTrue(line.matches("Processed GET /events with status 200 in \\d+ms, later events not included"), line);
+        assertEquals("200", event.getContextData().getValue("response-status"));
+        assertNotNull(event.getContextData().getValue("duration"));
+        Map<String, String> entries = Map.of("request-id", "abc-123", "request-method", "GET", "request-uri", "/events",
+                "resource-class", "EventResource", "resource-method", "send", "tenant", "acme");
+        assertEquals(List.of(entries, entries), resource.contexts);
+
+        // And: nothing of it is left for the next request
+        assertTrue(invoke(sending, MockHttpRequest.get("/plain/mdc")).getContentAsString().matches("null|\\{}"));
+    }
+
+    @Test
+    @DisplayName("Check an error a method answers instead of sending events is logged as any other")
+    void checkErrorInsteadOfEventsLogged() throws Exception {
+        // Given
+        Dispatcher sending = dispatcherWith(LoggedFeatureConfiguration.defaults(), EventResource.class);
+
+        // When
+        MockHttpResponse response = serveAsynchronously(sending, MockHttpRequest.get("/events/refused"));
+
+        // Then
+        assertEquals(409, response.getStatus());
+        String line = processed().getMessage().getFormattedMessage();
+        assertTrue(line.matches("Processed GET /events/refused with status 409 in \\d+ms"), line);
+
+        // And: its entries are removed with it, the method being done
+        assertNull(MDC.get("request-id"));
+    }
+
+    /**
+     * Serves a request suspended by its resource method, on this thread.
+     */
+    private static MockHttpResponse serveAsynchronously(Dispatcher dispatcher, MockHttpRequest request) {
+        MockHttpResponse response = new MockHttpResponse();
+        request.setAsynchronousContext(new SynchronousExecutionContext((SynchronousDispatcher) dispatcher, request, response));
+        dispatcher.invoke(request, response);
+        return response;
+    }
+
     LogEvent processed() {
         LogEvent event = listAppender.findFirstMessage("Processed");
         assertNotNull(event, "No Processed line was logged");
@@ -989,6 +1053,34 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         @Produces(TEXT_PLAIN)
         public String create(String body) {
             return "user " + body;
+        }
+
+    }
+
+    /**
+     * Sends events, or refuses to.
+     */
+    @Path("/events")
+    @LoggedMapping(type = HEADER, paramNames = "X-Tenant", mdcKey = "tenant")
+    public static class EventResource {
+
+        final List<Map<String, String>> contexts = new ArrayList<>();
+
+        @GET
+        @Produces(SERVER_SENT_EVENTS)
+        public void send(@Context SseEventSink sink, @Context Sse sse) throws IOException {
+            for (String data : List.of("first", "second")) {
+                sink.send(sse.newEvent(data));
+                contexts.add(MDC.getCopyOfContextMap());
+            }
+            sink.close();
+        }
+
+        @GET
+        @Path("/refused")
+        @Produces(SERVER_SENT_EVENTS)
+        public void refuse(@Context SseEventSink sink) {
+            throw new WebApplicationException(Response.status(409).type(TEXT_PLAIN).entity("busy").build());
         }
 
     }

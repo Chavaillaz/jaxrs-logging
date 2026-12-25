@@ -56,7 +56,8 @@ public enum LoggedField {
     RESOURCE_METHOD("resource-method"),
 
     /**
-     * Time taken to answer the request, writing the response entity included, in milliseconds.
+     * Time taken to answer the request, writing the response entity included, in milliseconds. A response sent
+     * part by part, as events are, counts up to its first part only.
      */
     DURATION("duration");
 

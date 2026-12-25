@@ -210,6 +210,23 @@ class RequestMdcTest {
     }
 
     @Test
+    @DisplayName("Check a request whose resource method runs on once logged keeps its entries, but for what answered it and its bodies")
+    void checkEntriesKeptOnceAnswered() {
+        // Given
+        RequestState request = suspendedRequest();
+        mdc.put(REQUEST_BODY, "request body");
+        mdc.put(RESPONSE_STATUS, "200");
+        mdc.put(RESPONSE_BODY, "response body");
+
+        // When
+        mdc.cleanupResponse(request);
+
+        // Then
+        assertEquals(Map.of("request-id", "suspended"), MDC.getCopyOfContextMap());
+        assertEquals(Map.of("request-id", "suspended"), request.getMdcEntries());
+    }
+
+    @Test
     @DisplayName("Check entries put on behalf of a request completing within another are that request's")
     void checkNestedRequestKeepsEnclosingOneTracked() {
         // Given: a request suspended earlier, and the request resuming it on this thread

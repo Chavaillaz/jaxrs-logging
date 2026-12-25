@@ -143,8 +143,9 @@ final class RequestMdc {
      * Starts the entries of the given request on the current thread, which from then on carries them.
      * <p>
      * Sweeps first what a previous request left on the thread, the fields and its other entries (see
-     * {@link #removeLeftovers()}): one completed on another thread, or whose completion the container never
-     * reached, which would otherwise mislabel every line of the requests the pooled thread serves next.
+     * {@link #removeLeftovers()}): one completed on another thread, whose completion the container never reached,
+     * or whose resource method still sent events once it was logged, which would otherwise mislabel every line of
+     * the requests the pooled thread serves next.
      *
      * @param state The state of the request starting
      */
@@ -163,8 +164,9 @@ final class RequestMdc {
      * Removes from the current thread's context map what the request it carried last left there, as another one
      * starts on it, logged or not, and releases the thread from that request.
      * <p>
-     * A request leaves its entries on the thread that started it when it completes elsewhere, or when the
-     * runtime answers an exception no {@code ExceptionMapper} handles outside of JAX-RS, as Apache CXF does.
+     * A request leaves its entries on the thread that started it when it completes elsewhere, when the runtime
+     * answers an exception no {@code ExceptionMapper} handles outside of JAX-RS, as Apache CXF does, or when its
+     * resource method still sends events once it is logged.
      */
     static void sweep() {
         removeLeftovers();
@@ -291,13 +293,34 @@ final class RequestMdc {
      * @param state The state of the request done with
      */
     void cleanup(RequestState state) {
-        Map<String, String> entries = state.getMdcEntries();
         removeFields();
-        entries.keySet().forEach(MDC::remove);
-        for (LoggedField body : BODIES) {
-            String key = fieldNames.get(body);
+        state.getMdcEntries().keySet().forEach(MDC::remove);
+        removeFields(state, BODIES);
+    }
+
+    /**
+     * Removes from the current thread's context map, and from the entries recorded, what the given request got once
+     * answered: its status, its duration and its bodies. It stands in for {@link #cleanup(RequestState)} when the
+     * resource method runs on, as what that one logs from then on is still part of the request.
+     *
+     * @param state The state of the request answered
+     */
+    void cleanupResponse(RequestState state) {
+        removeFields(state, RESPONSE);
+    }
+
+    /**
+     * Removes the given fields from the current thread's context map and from the entries of the given request.
+     *
+     * @param state  The state of the request
+     * @param fields The fields to remove
+     */
+    private void removeFields(RequestState state, List<LoggedField> fields) {
+        for (LoggedField field : fields) {
+            String key = fieldNames.get(field);
             if (key != null) {
-                entries.remove(key);
+                MDC.remove(key);
+                state.getMdcEntries().remove(key);
             }
         }
     }

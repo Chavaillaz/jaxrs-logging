@@ -68,6 +68,7 @@ import jakarta.ws.rs.ext.ReaderInterceptor;
 import jakarta.ws.rs.ext.ReaderInterceptorContext;
 import jakarta.ws.rs.ext.WriterInterceptor;
 import jakarta.ws.rs.ext.WriterInterceptorContext;
+import jakarta.ws.rs.sse.SseEventSink;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -217,9 +218,9 @@ class LoggedFeatureTest extends AbstractFilterTest {
      * @param method The name of the resource method
      * @throws Exception if the class declares no such method
      */
-    void setupTest(Class<?> type, String method) throws Exception {
+    void setupTest(Class<?> type, String method, Class<?>... parameterTypes) throws Exception {
         doReturn(type).when(resourceInfo).getResourceClass();
-        Method resourceMethod = type.getDeclaredMethod(method);
+        Method resourceMethod = type.getDeclaredMethod(method, parameterTypes);
         doReturn(resourceMethod).when(resourceInfo).getResourceMethod();
         loggingFilter = feature.filterFor(resourceInfo);
     }
@@ -984,6 +985,53 @@ class LoggedFeatureTest extends AbstractFilterTest {
                 + (expectedFailure == null ? "" : ", writing the response failed: " + expectedFailure)), getProcessedMessages());
         assertEquals(expectedLevel.name(), listAppender.findFirstMessage("Processed").getLevel().name());
         assertEquals(String.valueOf(expectedStatus), getMdcLogged(RESPONSE_STATUS));
+    }
+
+    @Test
+    @DisplayName("Check a method sending events goes on with the entries of its request when its first event fails to be written")
+    void checkEntriesKeptOnceFirstEventFailed() throws Exception {
+        setupTest(AnnotatedResource.class, "sendEvents", SseEventSink.class);
+
+        // Given
+        PreMatchContainerRequestContext requestContext = getRequestContext();
+        loggingFilter.filter(requestContext);
+        String requestId = getMdc(REQUEST_ID);
+        loggingFilter.filter(requestContext, getResponseContext(requestContext));
+        WriterInterceptorContext failingEvent = writerContext(requestContext, output -> {
+            throw new IOException("Broken pipe");
+        });
+        WriterInterceptorContext laterEvent = writerContext(requestContext, output -> output.write(OUTPUT.getBytes(UTF_8)));
+
+        // When: the method sends another one all the same
+        assertThrows(IOException.class, () -> loggingFilter.aroundWriteTo(failingEvent));
+        loggingFilter.aroundWriteTo(laterEvent);
+
+        // Then
+        assertEquals(List.of("Processed POST /service with status 500, writing the response failed: java.io.IOException: Broken pipe"),
+                getProcessedMessages());
+        assertNotNull(requestId);
+        assertEquals(requestId, getMdc(REQUEST_ID));
+        assertNull(getMdc(RESPONSE_STATUS));
+        assertNull(getMdc(DURATION));
+    }
+
+    @Test
+    @DisplayName("Check a method sending events has the entries of its request even when it only runs once the response is described")
+    void checkEntriesKeptWhenResponseDescribedFirst() throws Exception {
+        setupTest(AnnotatedResource.class, "sendEvents", SseEventSink.class);
+
+        // Given
+        PreMatchContainerRequestContext requestContext = getRequestContext();
+        loggingFilter.filter(requestContext);
+
+        // When: the response filters run before the method, as they do on Apache CXF
+        loggingFilter.filter(requestContext, getEmptyResponseContext(requestContext, 200));
+
+        // Then
+        assertEquals(List.of("Processed POST /service with status 200, later events not included"), getProcessedMessages());
+        assertEquals("/service", getMdc(REQUEST_URI));
+        assertNull(getMdc(RESPONSE_STATUS));
+        assertNull(getMdc(DURATION));
     }
 
     @Test
@@ -2530,6 +2578,9 @@ class LoggedFeatureTest extends AbstractFilterTest {
 
         @LoggedBody(LogType.LOG)
         void bodyAsLog();
+
+        @Logged
+        void sendEvents(SseEventSink sink);
 
         @LoggedBody(value = LogType.MDC, directions = REQUEST)
         @LoggedBody(value = LogType.LOG, directions = RESPONSE)

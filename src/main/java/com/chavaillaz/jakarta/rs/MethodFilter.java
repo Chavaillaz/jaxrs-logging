@@ -30,7 +30,9 @@ import jakarta.ws.rs.ext.ReaderInterceptor;
 import jakarta.ws.rs.ext.ReaderInterceptorContext;
 import jakarta.ws.rs.ext.WriterInterceptor;
 import jakarta.ws.rs.ext.WriterInterceptorContext;
+import jakarta.ws.rs.sse.SseEventSink;
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Map;
 
@@ -70,6 +72,12 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
     private final MethodConfiguration method;
 
     /**
+     * Whether the resource method sends events, which its {@link SseEventSink} parameter tells: the first of them
+     * completes the request, while the method runs on.
+     */
+    private final boolean sendsEvents;
+
+    /**
      * Provides the context resolvers the feature looks its configuration up with, when the runtime injects them
      * here rather than into the feature.
      */
@@ -85,6 +93,8 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
     MethodFilter(LoggedFeature feature, MethodConfiguration method) {
         this.feature = feature;
         this.method = method;
+        Method resourceMethod = method.resource().getResourceMethod();
+        this.sendsEvents = resourceMethod != null && List.of(resourceMethod.getParameterTypes()).contains(SseEventSink.class);
     }
 
     /**
@@ -431,6 +441,11 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
      * completion point of a request, idempotent, so the callbacks reaching it log the request once, and
      * unconditional, so its MDC entries are removed whatever else applies to it. The duration is measured here,
      * and covers writing the entity.
+     * <p>
+     * A resource method sending events runs on after that, the first of them completing its request, if Apache CXF
+     * did not even before it ran the method: the line tells that it does not cover the following ones, and the
+     * entries describing the request stay for whatever the method logs, until the next request on the thread sweeps
+     * them.
      *
      * @param state        The state of the request, its response described already
      * @param responseBody The response body to log, blank if none
@@ -448,9 +463,16 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
             if (method.requestBody().logs(LogType.MDC)) {
                 setup.mdc().put(REQUEST_BODY, state.getRequestBody());
             }
-            setup.exchangeLogger().processed(state.getMethod(), state.getUri(), state.getStatus(), duration, state.getFailure(), responseBody);
+            // Any other status is the one of a response without events, or of the failure to write the first one
+            boolean eventsFollow = sendsEvents && state.getStatus() == 200;
+            setup.exchangeLogger().processed(state.getMethod(), state.getUri(), state.getStatus(), duration, eventsFollow, state.getFailure(), responseBody);
         } finally {
-            setup.mdc().cleanup(state);
+            // A method sending events runs on, unless it answered an error instead of them
+            if (sendsEvents && (state.getStatus() < 400 || state.getFailure() != null)) {
+                setup.mdc().cleanupResponse(state);
+            } else {
+                setup.mdc().cleanup(state);
+            }
             state.releaseBodies();
         }
     }
