@@ -173,12 +173,12 @@ class LoggedFeatureConfigurationTest {
     @DisplayName("Check the strategies configured replace the default ones")
     void checkStrategiesReplaced() {
         LoggedFeatureConfiguration configuration = LoggedFeatureConfiguration.builder()
-                .sensitiveParameters((type, name) -> isCredential(type, name) || "url-signature".equals(name))
+                .sensitiveParameters((type, name) -> isCredential(type, name) || "code".equals(name))
                 .responseLevel(status -> Level.DEBUG)
                 .bodyCapture(limit -> new BoundedBodyCapture(1))
                 .build();
 
-        assertTrue(configuration.isSensitive(QUERY, "url-signature"));
+        assertTrue(configuration.isSensitive(QUERY, "code"));
         assertTrue(configuration.isSensitive(QUERY, "access_token"));
         assertEquals(Level.DEBUG, configuration.responseLevelOf(500));
         assertInstanceOf(BoundedBodyCapture.class, configuration.createBodyCapture(-1));

@@ -308,10 +308,10 @@ outside of JAX-RS (see [Compatibility](#compatibility)).
 
 Automatic mapping never copies a credential-carrying header (`Authorization`, `Cookie`, `X-Api-Key`, ...)
 into MDC, as `auto = true` is a blanket "map whatever the client sent" instruction and is otherwise an easy
-way to end up with bearer tokens and session cookies permanently stored in a log aggregator. The exact list
-is in [CredentialNames](src/main/java/com/chavaillaz/jakarta/rs/internal/CredentialNames.java); extend or restrict
-it with `sensitiveParameters` in the [configuration](#configuration). An explicit mapping naming a header
-is a deliberate decision and is left alone.
+way to end up with bearer tokens and session cookies permanently stored in a log aggregator. The names
+recognized are in [CredentialNames](src/main/java/com/chavaillaz/jakarta/rs/internal/CredentialNames.java); extend or
+restrict them with `sensitiveParameters` in the [configuration](#configuration). An explicit mapping naming a
+header is a deliberate decision and is left alone.
 
 ## Credentials in query parameters
 
@@ -332,15 +332,19 @@ request-parameters: access_token=***&topic=news
 The parameters are logged decoded, with `%`, `&` and, in a name, `=` percent-encoded, so no value can pass for
 a parameter of its own: `?q=a%26access_token%3Dforged` is logged as `q=a%26access_token=forged`.
 
+A name is recognized by its letters alone, and by what it ends with: `accessToken`, `access-token` and
+`user[access_token]` are masked as well, and so is `partnerToken`, unlike `tokenType` or the tokens of a paged
+list (`pageToken`, `continuation-token`, ...).
+
 Automatic `QUERY` mapping skips those parameters entirely, the way it does for headers. Names too commonly
-used for ordinary things to mask for everyone (`code`, for instance) are not in the list; add whatever
-your callers actually send with `sensitiveParameters` in the [configuration](#configuration), composing
-with the default list:
+used for ordinary things to mask for everyone (`code`, for instance) are not recognized; add whatever your
+callers actually send with `sensitiveParameters` in the [configuration](#configuration), composing with the
+default names, or let through a harmless one ending like a credential:
 
 ```java
 LoggedFeatureConfiguration.builder()
-        .sensitiveParameters((type, name) -> isCredential(type, name)
-                || (type == QUERY && "url-signature".equalsIgnoreCase(name)))
+        .sensitiveParameters((type, name) -> (isCredential(type, name) && !"lockToken".equals(name))
+                || (type == QUERY && "code".equals(name)))
         .build();
 ```
 

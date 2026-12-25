@@ -1,6 +1,9 @@
 package com.chavaillaz.jakarta.rs.internal;
 
-import java.util.Locale;
+import static java.util.Arrays.stream;
+import static java.util.stream.Collectors.toUnmodifiableSet;
+
+import java.util.List;
 import java.util.Set;
 
 import org.jspecify.annotations.Nullable;
@@ -12,64 +15,83 @@ import com.chavaillaz.jakarta.rs.LoggedMapping;
 /**
  * The names of the headers and query parameters carrying a credential often enough to be kept out of the logs
  * by default: what callers conventionally name their secrets, a floor rather than a guarantee (see
- * {@link LoggedFeatureConfiguration.Builder#sensitiveParameters(java.util.function.BiPredicate)}). Names are
- * compared whatever their casing.
+ * {@link LoggedFeatureConfiguration.Builder#sensitiveParameters(java.util.function.BiPredicate)}).
+ * <p>
+ * Names are compared by their letters alone, whatever their casing, as each API spells them its own way:
+ * {@code access_token}, {@code Access-Token}, {@code accessToken} and {@code user[access.token]} are all tokens.
+ * What a name ends with tells what it holds, so {@code X-Acme-Token} is one as well, whereas {@code tokenType} is
+ * not. A harmless parameter whose name ends like the one of a credential is thus left out of the logs too.
  */
 public final class CredentialNames {
 
     /**
-     * Headers an automatic {@link LoggedMapping} leaves out, as it would otherwise copy bearer tokens, session
-     * cookies and API keys into the logs. An explicit mapping naming one is a deliberate decision, left alone.
+     * What the names of credentials end with, whoever issues them: passwords, the tokens of OAuth flows, sessions and
+     * platforms such as GitLab, HashiCorp Vault or AWS, the API keys of Google or Azure, the assertions identity-aware
+     * proxies add, and the signature that grants access to whatever a presigned URL points at.
      */
-    private static final Set<String> HEADERS = Set.of(
-            "authorization",
-            "proxy-authorization",
-            "www-authenticate",
-            "proxy-authenticate",
-            "cookie",
-            "set-cookie",
-            "x-api-key",
-            "api-key",
-            "x-auth-token",
-            "x-access-token",
-            "x-csrf-token",
-            "x-xsrf-token",
-            // The API keys and tokens of widely used platforms: AWS temporary credentials, Google APIs,
-            // Azure API Management and Functions, GitLab, HashiCorp Vault
-            "x-amz-security-token",
-            "x-goog-api-key",
-            "ocp-apim-subscription-key",
-            "x-functions-key",
-            "private-token",
-            "x-vault-token");
-
-    /**
-     * Query parameters whose value is masked in {@link LoggedField#REQUEST_PARAMETERS}, logged by default, and
-     * left out of automatic mappings: OAuth flows, presigned URLs and many APIs pass credentials in the query
-     * string. Names too common for other uses, such as {@code code}, are left to the application.
-     */
-    private static final Set<String> QUERY_PARAMETERS = Set.of(
+    private static final List<String> ENDINGS = List.of(
+            "token",
+            "secret",
             "password",
             "passwd",
             "pwd",
-            "secret",
-            "client_secret",
-            "token",
-            "access_token",
-            "refresh_token",
-            "id_token",
-            "api_key",
+            "passphrase",
             "apikey",
-            "auth",
+            "accesskey",
+            "secretkey",
+            "privatekey",
+            "authkey",
+            "subscriptionkey",
             "authorization",
-            "signature",
-            // What grants access to whatever a presigned URL points at: the signature of an AWS, Google
-            // Cloud Storage or Azure one, and the session token of AWS temporary credentials
-            "x-amz-signature",
-            "x-amz-security-token",
-            "x-goog-signature",
+            "assertion",
+            "jwt",
+            "signature");
+
+    /**
+     * What the names of the tokens carrying no credential end with: those telling where to go on in a list, or in the
+     * changes made to it, which is worth knowing of a request.
+     */
+    private static final List<String> PAGING_ENDINGS = List.of(
+            "pagetoken",
+            "pagingtoken",
+            "paginationtoken",
+            "nexttoken",
+            "previoustoken",
+            "cursortoken",
+            "continuationtoken",
+            "resumetoken",
+            "resumptiontoken",
+            "skiptoken",
+            "synctoken",
+            "deltatoken");
+
+    /**
+     * Headers an automatic {@link LoggedMapping} leaves out besides those {@link #ENDINGS} recognizes, as it would
+     * otherwise copy bearer tokens, session cookies and API keys into the logs. An explicit mapping naming one is a
+     * deliberate decision, left alone.
+     */
+    private static final Set<String> HEADERS = lettersOfEach(
+            "Cookie",
+            "Set-Cookie",
+            "WWW-Authenticate",
+            "Proxy-Authenticate",
+            // The key of an Azure function, and the claims an AWS load balancer signs
+            "X-Functions-Key",
+            "X-Amzn-Oidc-Data");
+
+    /**
+     * Query parameters whose value is masked in {@link LoggedField#REQUEST_PARAMETERS}, logged by default, and
+     * left out of automatic mappings, besides those {@link #ENDINGS} recognizes: OAuth flows, presigned URLs and
+     * many APIs pass credentials in the query string. Names too common for other uses, such as {@code code}, are left
+     * to the application.
+     */
+    private static final Set<String> QUERY_PARAMETERS = lettersOfEach(
+            "auth",
+            // The signature of an Azure presigned URL, the token of an OpenID Connect logout, and the session a
+            // servlet container writes in its URLs
             "sig",
-            "private_token");
+            "id_token_hint",
+            "jsessionid");
 
     private CredentialNames() {
         // Utility class
@@ -78,21 +100,80 @@ public final class CredentialNames {
     /**
      * Indicates whether a header of the given name conventionally carries a credential.
      *
-     * @param name The header name, in any casing, possibly {@code null}
+     * @param name The header name, in any spelling, possibly {@code null}
      * @return {@code true} if the header carries a credential, {@code false} otherwise
      */
     public static boolean isHeader(@Nullable String name) {
-        return name != null && HEADERS.contains(name.toLowerCase(Locale.ROOT));
+        return isCredential(name, HEADERS);
     }
 
     /**
      * Indicates whether a query parameter of the given name conventionally carries a credential.
      *
-     * @param name The query parameter name, in any casing, possibly {@code null}
+     * @param name The query parameter name, in any spelling, possibly {@code null}
      * @return {@code true} if the parameter carries a credential, {@code false} otherwise
      */
     public static boolean isQueryParameter(@Nullable String name) {
-        return name != null && QUERY_PARAMETERS.contains(name.toLowerCase(Locale.ROOT));
+        return isCredential(name, QUERY_PARAMETERS);
+    }
+
+    /**
+     * Indicates whether the given name is one of those listed, or ends like the name of a credential.
+     *
+     * @param name   The name to check, in any spelling, possibly {@code null}
+     * @param listed The letters of the names to recognize whatever they end with
+     * @return {@code true} if the name is the one of a credential, {@code false} otherwise
+     */
+    private static boolean isCredential(@Nullable String name, Set<String> listed) {
+        if (name == null) {
+            return false;
+        }
+        String letters = lettersOf(name);
+        return listed.contains(letters) || (endsWithAny(letters, ENDINGS) && !endsWithAny(letters, PAGING_ENDINGS));
+    }
+
+    /**
+     * Indicates whether the given name ends with any of the given endings.
+     *
+     * @param letters The letters of the name to check
+     * @param endings The endings to look for
+     * @return {@code true} if the name has one of these endings, {@code false} otherwise
+     */
+    private static boolean endsWithAny(String letters, List<String> endings) {
+        // Asked for each parameter of each request, which a stream or a regular expression makes slower
+        for (String ending : endings) {
+            if (letters.endsWith(ending)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Gets the letters of each of the given names.
+     *
+     * @param names The names, spelled as they usually are
+     * @return The letters of these names, to recognize them in any spelling
+     */
+    private static Set<String> lettersOfEach(String... names) {
+        return stream(names).map(CredentialNames::lettersOf).collect(toUnmodifiableSet());
+    }
+
+    /**
+     * Gets the letters of the given name, in lower case, leaving out what separates or numbers its words.
+     *
+     * @param name The name, in any spelling
+     * @return Its letters, by which it is compared
+     */
+    private static String lettersOf(String name) {
+        StringBuilder letters = new StringBuilder(name.length());
+        for (int i = 0; i < name.length(); i++) {
+            char character = name.charAt(i);
+            if (Character.isLetter(character)) {
+                letters.append(Character.toLowerCase(character));
+            }
+        }
+        return letters.toString();
     }
 
 }
