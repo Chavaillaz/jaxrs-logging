@@ -61,7 +61,8 @@ public interface LoggedBodyCapture extends AutoCloseable {
     /**
      * Gets the captured content, rendered as the given media type says (see {@link BoundedBodyCapture})
      * and filtered by the given filters in their order, once the stream wrapping {@link #getSink()} was fully read
-     * or written.
+     * or written. Filters read nothing but text: given any, a body that is not text is to be left out rather than
+     * rendered past them.
      * <p>
      * The filters a feature gives do not throw: one failing is reported on the logger of the feature, and has the
      * body replaced with {@link BoundedBodyCapture#FILTERING_FAILURE_MARKER}, which the filters after it leave as

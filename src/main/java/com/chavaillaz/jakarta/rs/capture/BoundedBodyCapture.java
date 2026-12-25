@@ -9,6 +9,7 @@ import static java.nio.charset.CodingErrorAction.REPLACE;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.apache.commons.lang3.StringUtils.contains;
 
 import jakarta.ws.rs.core.MediaType;
 import java.io.OutputStream;
@@ -29,10 +30,15 @@ import com.chavaillaz.jakarta.rs.filter.LoggedBodyFilter;
  * Default {@link LoggedBodyCapture}, capturing at most a given number of bytes in memory.
  * <p>
  * A text body - of a {@code text/*} type, of an {@code application} one carrying text (JSON, XML, JavaScript,
- * form data, NDJSON, JSON text sequences, YAML, GraphQL, or any with a {@code +json}, {@code +xml} or
- * {@code +yaml} suffix), or of an unknown type - is decoded with the charset of its media type, UTF-8 when it
+ * form data, NDJSON, JSON text sequences, YAML, GraphQL), of any type with a {@code +json}, {@code +xml} or
+ * {@code +yaml} suffix, or of an unknown one - is decoded with the charset of its media type, UTF-8 when it
  * declares none, and any other body is rendered as lowercase hexadecimal, as a binary payload decoded as text
  * reads as replacement characters.
+ * <p>
+ * No {@link LoggedBodyFilter} finds what it masks in hexadecimal, which anybody decodes back to the body: one that
+ * is not text is therefore dropped when there are filters, its media type and its size being logged instead. So is
+ * a text holding null characters, which is one in UTF-16 or UTF-32 whose media type does not say so: JSON parsers
+ * recognize it, whereas filters find nothing in it.
  * <p>
  * A body the limit cut short ends with {@link #TRUNCATION_MARKER}, unless a {@link LoggedBodyFilter} failed on it,
  * the body then being {@link #FILTERING_FAILURE_MARKER} alone (see {@link LoggedBodyCapture#getContent}).
@@ -55,11 +61,12 @@ public final class BoundedBodyCapture implements LoggedBodyCapture {
 
     /**
      * The {@code application} subtypes carrying text, in lower case, those with a structured syntax suffix apart
-     * (see {@link #isTextualApplicationSubtype(String)}): {@code text/*} is textual by definition, and the other
-     * types are not.
+     * (see {@link #hasTextualSuffix(String)}): {@code text/*} is textual by definition, and the other types are
+     * not. A token ({@code jwt}) is not one of them on purpose: no filter finds the claims encoded in it.
      */
     private static final Set<String> TEXTUAL_APPLICATION_SUBTYPES = Set.of(
             "json",
+            "x-json",
             "xml",
             "javascript",
             "x-www-form-urlencoded",
@@ -70,8 +77,8 @@ public final class BoundedBodyCapture implements LoggedBodyCapture {
             "graphql");
 
     /**
-     * The structured syntax suffixes (RFC 6838) of the {@code application} subtypes that carry text, in
-     * lower case, see {@link #isTextualApplicationSubtype(String)}.
+     * The structured syntax suffixes (RFC 6838) of the subtypes that carry text, in lower case, see
+     * {@link #hasTextualSuffix(String)}.
      */
     private static final Set<String> TEXTUAL_SUFFIXES = Set.of(
             "+json",
@@ -109,9 +116,16 @@ public final class BoundedBodyCapture implements LoggedBodyCapture {
         byte[] bytes = buffer.array();
         int size = buffer.size();
         boolean truncated = buffer.isTruncated();
+        if (isBinary(mediaType) && !filters.isEmpty() && size > 0) {
+            return describeUnreadable(mediaType, "");
+        }
+
         CharSequence body = isBinary(mediaType)
                 ? HexFormat.of().formatHex(bytes, 0, size)
                 : decode(bytes, size, charsetOf(mediaType), truncated);
+        if (!filters.isEmpty() && contains(body, '\0')) {
+            return describeUnreadable(mediaType, " with null characters");
+        }
         for (LoggedBodyFilter filter : filters) {
             body = filter.apply(body);
         }
@@ -121,6 +135,19 @@ public final class BoundedBodyCapture implements LoggedBodyCapture {
         return truncated && !rendered.isEmpty() && !FILTERING_FAILURE_MARKER.equals(rendered)
                 ? rendered + TRUNCATION_MARKER
                 : rendered;
+    }
+
+    /**
+     * Describes the captured body in place of it, as its filters cannot read it.
+     *
+     * @param mediaType The media type of the captured body, or {@code null} if unknown
+     * @param reason    What the filters cannot read in a body of that type, empty when it is the type itself
+     * @return The text to log, telling nothing of the body but its media type and its size
+     */
+    private String describeUnreadable(@Nullable MediaType mediaType, String reason) {
+        String type = mediaType == null ? "an unknown type" : mediaType.getType() + "/" + mediaType.getSubtype();
+        return "[body dropped: its filters cannot read " + type + reason
+                + ", " + (buffer.isTruncated() ? "more than " : "") + buffer.size() + " bytes]";
     }
 
     /**
@@ -204,25 +231,24 @@ public final class BoundedBodyCapture implements LoggedBodyCapture {
     static boolean isBinary(@Nullable MediaType mediaType) {
         if (mediaType == null || "text".equalsIgnoreCase(mediaType.getType())) {
             return false;
-        } else if (!"application".equalsIgnoreCase(mediaType.getType())) {
-            return true;
         }
-        return !isTextualApplicationSubtype(mediaType.getSubtype().toLowerCase(Locale.ROOT));
+        String subtype = mediaType.getSubtype().toLowerCase(Locale.ROOT);
+        return !hasTextualSuffix(subtype)
+                && !("application".equalsIgnoreCase(mediaType.getType()) && TEXTUAL_APPLICATION_SUBTYPES.contains(subtype));
     }
 
     /**
-     * Indicates whether the given {@code application} subtype is one of those carrying text.
+     * Indicates whether the given subtype has a suffix telling that it carries text.
      *
      * @param subtype The subtype to check, already lower cased
-     * @return {@code true} if a body of that subtype is text, {@code false} otherwise
+     * @return {@code true} if a body of that subtype is text whatever its type, {@code false} otherwise
      */
-    private static boolean isTextualApplicationSubtype(String subtype) {
-        // A structured syntax suffix (RFC 6838) is what makes a vendor-specific type readable without
-        // knowing the vendor: application/hal+json and application/vnd.acme.order+xml are text, whatever
+    private static boolean hasTextualSuffix(String subtype) {
+        // A structured syntax suffix (RFC 6838) is what makes a type readable without knowing it:
+        // application/hal+json, application/vnd.acme.order+xml and image/svg+xml are text, whatever
         // precedes the suffix
         int suffix = subtype.lastIndexOf('+');
-        return TEXTUAL_APPLICATION_SUBTYPES.contains(subtype)
-                || (suffix >= 0 && TEXTUAL_SUFFIXES.contains(subtype.substring(suffix)));
+        return suffix >= 0 && TEXTUAL_SUFFIXES.contains(subtype.substring(suffix));
     }
 
 }

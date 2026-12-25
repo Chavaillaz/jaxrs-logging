@@ -180,11 +180,12 @@ A body is captured while its entity is read or written, which a resource method 
 method read it to its end or closed it, and at the latest once the request is answered, as far as the method
 read it. Like any other body, it is captured up to the `limit`.
 
-A body whose content type is not text-based (for example `application/octet-stream`, `application/pdf` or
-an `image/*`/`multipart/*` type) is logged as a lowercase hexadecimal string instead of being decoded as
-text, to avoid filling logs with replacement characters for binary payloads such as file uploads. A text
-body is decoded with the charset its content type declares (`text/plain; charset=ISO-8859-1`, for
-example), and as UTF-8 when it declares none.
+A body whose content type is not text-based (for example `application/octet-stream`, `application/pdf`,
+`image/png` or a `multipart/*` type) is logged as a lowercase hexadecimal string instead of being decoded as
+text, to avoid filling logs with replacement characters for binary payloads such as file uploads - unless it
+has [filters](#body-filters), which could not read it: it is then left out. A text body is decoded with the
+charset its content type declares (`text/plain; charset=ISO-8859-1`, for example), and as UTF-8 when it
+declares none.
 
 Nothing is captured at all when the logger is configured above `INFO`, so an application that turns this
 logging off does not pay for buffering and filtering bodies it will never write.
@@ -401,6 +402,13 @@ Filters run in the order they are declared, so one masking a value and another t
 predictably. They work on the captured text rather than on a parsed document on purpose: a body reaching a
 filter may have been cut by `limit`, or be malformed - which is exactly when the logs matter most - and a
 parser would reject both.
+
+A filter reads text, and would find nothing to mask in the hexadecimal a body of any other content type is
+logged as, although anybody decodes it back to that body. Such a body is therefore dropped when it has filters,
+and logged as `[body dropped: its filters cannot read application/pdf, 5310 bytes]`. So is a body nothing says
+the content type of: have the client send its `Content-Type`, and declare what the resource method `@Produces`,
+for the filters to apply. A body in UTF-16 needs its charset there as well (`application/json; charset=UTF-16`):
+it is read as UTF-8 otherwise, and dropped for the null characters this finds in it.
 
 A filter of your own only has to implement `filter(StringBuilder)`, which is given a copy of the body. If it
 has nothing to change in most bodies, also override `apply(CharSequence)` to return the body it is given as

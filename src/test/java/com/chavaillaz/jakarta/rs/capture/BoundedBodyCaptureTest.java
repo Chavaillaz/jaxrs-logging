@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.nio.charset.Charset;
 import java.util.List;
+import java.util.Map;
 
 import com.sun.management.ThreadMXBean;
 import org.junit.jupiter.api.DisplayName;
@@ -333,23 +334,83 @@ class BoundedBodyCaptureTest {
         assertEquals("0001ffcafe", result);
     }
 
-    @Test
-    @DisplayName("Check content applies filters to the hexadecimal rendering of a binary body")
-    void checkContentAppliesFiltersToHexRendering() throws IOException {
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"application/octet-stream", "application/jwt", "image/png", "multipart/form-data", "*/*"})
+    @DisplayName("Check a body its filters cannot read is dropped rather than rendered as hexadecimal")
+    void checkContentDropsBodyFiltersCannotRead(String mediaType) throws IOException {
         // Given
-        BoundedBodyCapture capture = new BoundedBodyCapture(-1);
-        capture.getSink().write(new byte[]{(byte) 0xAB, (byte) 0xCD});
-        LoggedBodyFilter upperCaseFilter = body -> {
-            String upper = body.toString().toUpperCase();
-            body.setLength(0);
-            body.append(upper);
-        };
+        BoundedBodyCapture capture = new BoundedBodyCapture(NO_LIMIT);
+        capture.getSink().write("{\"password\":\"hunter2\"}".getBytes(UTF_8));
 
         // When
-        String result = capture.getContent(List.of(upperCaseFilter), APPLICATION_OCTET_STREAM_TYPE);
+        String result = capture.getContent(
+                List.of(new JsonMaskingBodyFilter("password")), MediaType.valueOf(mediaType));
+
+        // Then: the filter finds no password in hexadecimal, which anybody decodes back to it
+        assertEquals("[body dropped: its filters cannot read " + mediaType + ", 22 bytes]", result);
+    }
+
+    @Test
+    @DisplayName("Check a body its filters cannot read is said to be larger than the limit cutting it short")
+    void checkContentDropsTruncatedBodyFiltersCannotRead() throws IOException {
+        // Given
+        BoundedBodyCapture capture = new BoundedBodyCapture(10);
+        capture.getSink().write("{\"password\":\"hunter2\"}".getBytes(UTF_8));
+        MediaType mediaType = new MediaType("multipart", "form-data", Map.of("boundary", "xyz"));
+
+        // When
+        String result = capture.getContent(List.of(new JsonMaskingBodyFilter("password")), mediaType);
+
+        // Then: nothing of the body is shown, so no marker of its truncation either
+        assertEquals("[body dropped: its filters cannot read multipart/form-data, more than 10 bytes]", result);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"UTF-16LE", "UTF-16BE", "UTF-16", "UTF-32LE", "UTF-32BE"})
+    @DisplayName("Check a text in a charset its media type does not tell is dropped, its filters finding nothing in it")
+    void checkContentDropsTextOfUnknownCharset(String charset) throws IOException {
+        // Given: JSON parsers recognize these charsets without being told
+        byte[] body = "{\"password\":\"hunter2\"}".getBytes(Charset.forName(charset));
+        BoundedBodyCapture capture = new BoundedBodyCapture(NO_LIMIT);
+        capture.getSink().write(body);
+        List<LoggedBodyFilter> filters = List.of(new JsonMaskingBodyFilter("password"));
+
+        // When
+        String json = capture.getContent(filters, APPLICATION_JSON_TYPE);
+        String unknown = capture.getContent(filters, null);
+        String declared = capture.getContent(filters, APPLICATION_JSON_TYPE.withCharset(charset));
 
         // Then
-        assertEquals("ABCD", result);
+        assertEquals("[body dropped: its filters cannot read application/json with null characters, "
+                + body.length + " bytes]", json);
+        assertEquals("[body dropped: its filters cannot read an unknown type with null characters, "
+                + body.length + " bytes]", unknown);
+        assertEquals("{\"password\":\"***\"}", declared);
+    }
+
+    @Test
+    @DisplayName("Check a text holding null characters is rendered as it is without filters to read it")
+    void checkContentKeepsNullCharactersWithoutFilters() throws IOException {
+        // Given
+        BoundedBodyCapture capture = new BoundedBodyCapture(NO_LIMIT);
+        capture.getSink().write("a\0b".getBytes(UTF_8));
+
+        // When, then
+        assertEquals("a\0b", capture.getContent(List.of(), APPLICATION_JSON_TYPE));
+    }
+
+    @Test
+    @DisplayName("Check an empty body is rendered as such whatever its media type and filters")
+    void checkContentKeepsEmptyBody() {
+        // Given
+        BoundedBodyCapture capture = new BoundedBodyCapture(NO_LIMIT);
+
+        // When
+        String result = capture.getContent(
+                List.of(new JsonMaskingBodyFilter("password")), APPLICATION_OCTET_STREAM_TYPE);
+
+        // Then
+        assertEquals("", result);
     }
 
     @Test
@@ -365,7 +426,8 @@ class BoundedBodyCaptureTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"application/x-ndjson", "application/json-seq", "application/yaml",
-            "application/x-yaml", "application/openapi+yaml", "application/graphql"})
+            "application/x-yaml", "application/openapi+yaml", "application/graphql", "application/x-json",
+            "image/svg+xml", "model/gltf+json", "Image/SVG+XML"})
     @DisplayName("Check the text formats of streaming and configuration APIs are not treated as binary")
     void checkStructuredTextMediaTypesAreNotBinary(String mediaType) {
         // Logged as hexadecimal, a bulk request of newline-delimited JSON is as good as unlogged
@@ -379,6 +441,8 @@ class BoundedBodyCaptureTest {
         assertTrue(isBinary(new MediaType("application", "pdf")));
         assertTrue(isBinary(new MediaType("image", "png")));
         assertTrue(isBinary(new MediaType("multipart", "form-data")));
+        // Text, but encoded: no filter would find the claims it carries
+        assertTrue(isBinary(new MediaType("application", "jwt")));
     }
 
     @Test
