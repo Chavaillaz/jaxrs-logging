@@ -1399,16 +1399,16 @@ class LoggedFeatureTest extends AbstractFilterTest {
         // Given
         MethodFilter configuredFilter = filterWith(LoggedFeatureConfiguration.builder()
                 .sensitiveParameters((type, name) -> isCredential(type, name)
-                        || (type == QUERY && "url-signature".equals(name)))
+                        || (type == QUERY && "code".equals(name)))
                 .build());
         PreMatchContainerRequestContext requestContext = new PreMatchContainerRequestContext(
-                MockHttpRequest.create("GET", "example.company.com/service?url-signature=secret&access_token=token"));
+                MockHttpRequest.create("GET", "example.company.com/service?code=secret&access_token=token"));
 
         // When
         configuredFilter.filter(requestContext);
 
         // Then: both the one configured and the default ones
-        assertEquals("access_token=***&url-signature=***", getMdc(REQUEST_PARAMETERS));
+        assertEquals("access_token=***&code=***", getMdc(REQUEST_PARAMETERS));
     }
 
     @Test

@@ -104,8 +104,10 @@ public final class LoggedFeatureConfiguration {
     /**
      * Indicates whether the given parameter is named the way callers conventionally name a credential -
      * {@code Authorization}, {@code Cookie} or {@code X-Api-Key} for a header, {@code access_token},
-     * {@code password} or {@code client_secret} for a query parameter, among others, whatever their casing.
-     * The default of {@link Builder#sensitiveParameters(BiPredicate)}, to compose with.
+     * {@code password} or {@code client_secret} for a query parameter, among others, in any spelling:
+     * {@code accessToken} and {@code user[password]} are reported too, and so is any name ending like the one of a
+     * credential, such as {@code X-Acme-Token}. The default of {@link Builder#sensitiveParameters(BiPredicate)}, to
+     * compose with.
      * <p>
      * Path parameters are never reported: the application names them, not its callers.
      *
@@ -342,10 +344,10 @@ public final class LoggedFeatureConfiguration {
          * name. An explicit mapping naming a parameter is a deliberate decision, left alone.
          * <p>
          * Defaults to {@link #isCredential(MappingType, String)}, to compose with for an application knowing
-         * its own, for example to also mask a query parameter carrying a signed URL token:
+         * its own, for example to also mask a query parameter carrying the code of an OAuth flow:
          * <pre>{@code
          * .sensitiveParameters((type, name) -> isCredential(type, name)
-         *         || (type == QUERY && "url-signature".equalsIgnoreCase(name)))
+         *         || (type == QUERY && "code".equals(name)))
          * }</pre>
          *
          * @param predicate Whether the value of the parameter of the given type and name must be kept out of the logs
