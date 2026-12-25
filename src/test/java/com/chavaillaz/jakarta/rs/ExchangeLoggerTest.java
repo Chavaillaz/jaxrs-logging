@@ -1,12 +1,16 @@
 package com.chavaillaz.jakarta.rs;
 
 import static com.chavaillaz.jakarta.rs.LoggedFeature.REQUEST_ID_HEADER;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
 
 import org.apache.logging.log4j.core.LogEvent;
 import org.junit.jupiter.api.DisplayName;
@@ -108,6 +112,37 @@ class ExchangeLoggerTest extends AbstractFilterTest {
         defaultLogger.returnRequestId(alreadySet, "abc-123");
         assertEquals(1, alreadySet.size());
         assertEquals("chosen-by-the-application", alreadySet.getFirst("x-request-id"));
+    }
+
+    @Test
+    @DisplayName("Check the identifier an earlier request left on the response they are both answered with is replaced")
+    void checkRequestIdOfEarlierRequestReplaced() {
+        // Given: headers still being written for the earlier request
+        MultivaluedMap<String, Object> headers = new MultivaluedHashMap<>();
+        defaultLogger.returnRequestId(headers, "first");
+        Iterator<Map.Entry<String, List<Object>>> written = headers.entrySet().iterator();
+
+        // When
+        defaultLogger.returnRequestId(headers, "second");
+
+        // Then
+        assertEquals(List.of("second"), headers.get(REQUEST_ID_HEADER));
+        assertDoesNotThrow(written::next);
+    }
+
+    @Test
+    @DisplayName("Check an identifier the application set over the one an earlier request left is kept")
+    void checkRequestIdSetOverEarlierOneKept() {
+        // Given: headers whose lists of values are changed in place, as those of Jersey are
+        MultivaluedMap<String, Object> headers = new MultivaluedHashMap<>();
+        defaultLogger.returnRequestId(headers, "first");
+        headers.putSingle(REQUEST_ID_HEADER, "chosen-by-the-application");
+
+        // When
+        defaultLogger.returnRequestId(headers, "second");
+
+        // Then
+        assertEquals(List.of("chosen-by-the-application"), headers.get(REQUEST_ID_HEADER));
     }
 
     @Test
