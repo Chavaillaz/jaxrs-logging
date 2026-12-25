@@ -58,7 +58,6 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.ContainerRequestContext;
-import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.FeatureContext;
 import jakarta.ws.rs.core.MediaType;
@@ -2238,7 +2237,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
     }
 
     @Test
-    @DisplayName("Check a resource method carrying no annotation of this library gets the filter sweeping leftovers alone")
+    @DisplayName("Check a resource method carrying no annotation of this library gets no filter")
     void checkMethodNotLoggedConfigured() throws Exception {
         // Given
         setupTest(PlainResource.class, "plain");
@@ -2247,10 +2246,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
         Map<Object, Integer> registered = configure(feature);
 
         // Then
-        assertEquals(1, registered.size());
-        Object sweeper = registered.keySet().iterator().next();
-        assertInstanceOf(ContainerRequestFilter.class, sweeper);
-        assertFalse(sweeper instanceof MethodFilter);
+        assertTrue(registered.isEmpty(), () -> "Registered: " + registered);
     }
 
     @Test
@@ -2263,23 +2259,20 @@ class LoggedFeatureTest extends AbstractFilterTest {
         Map<Object, Integer> registered = assertDoesNotThrow(() -> configure(feature));
 
         // Then: never failing the deployment
-        assertEquals(1, registered.size());
-        assertFalse(registered.keySet().iterator().next() instanceof MethodFilter);
+        assertTrue(registered.isEmpty(), () -> "Registered: " + registered);
         assertNotNull(listAppender.findFirstMessage("Unable to configure the logging of a resource method"));
     }
 
     @Test
-    @DisplayName("Check a request no feature logs starts without what a request logged before left on the thread")
-    void checkLeftoversSweptForRequestNotLogged() throws Exception {
+    @DisplayName("Check a request starts without what a request logged before left on the thread")
+    void checkLeftoversSweptAsRequestStarts() throws Exception {
         // Given: a request logged that never completes on this thread, as one failing with an exception no
         // mapper handles does when the runtime answers it outside of JAX-RS
         setupTest(AnnotatedResource.class, "noBodyLogging");
         loggingFilter.filter(getRequestContext());
-        setupTest(PlainResource.class, "plain");
-        ContainerRequestFilter sweeper = (ContainerRequestFilter) configure(feature).keySet().iterator().next();
 
         // When
-        sweeper.filter(getRequestContext());
+        feature.filter(getRequestContext());
 
         // Then
         assertNull(getMdc(REQUEST_ID));
@@ -2287,22 +2280,34 @@ class LoggedFeatureTest extends AbstractFilterTest {
     }
 
     @Test
-    @DisplayName("Check a request another feature logs keeps its entries whatever the filter sweeping leftovers")
-    void checkLeftoversNotSweptForRequestLoggedElsewhere() throws Exception {
-        // Given: a request a feature logs, whose resource method another feature does not
+    @DisplayName("Check a request started already keeps its entries when the feature sweeps the thread")
+    void checkEntriesOfStartedRequestNotSwept() throws Exception {
+        // Given
         setupTest(AnnotatedResource.class, "noBodyLogging");
         PreMatchContainerRequestContext requestContext = getRequestContext();
         loggingFilter.filter(requestContext);
         String requestId = getMdc(REQUEST_ID);
-        setupTest(PlainResource.class, "plain");
-        ContainerRequestFilter sweeper = (ContainerRequestFilter) configure(new LoggedFeature()).keySet().iterator().next();
 
-        // When: the filter of the other feature runs once the request started
-        sweeper.filter(requestContext);
+        // When: the feature runs once the request is matched, as a subclass without its annotations does
+        feature.filter(requestContext);
 
         // Then
         assertNotNull(requestId);
         assertEquals(requestId, getMdc(REQUEST_ID));
+    }
+
+    @Test
+    @DisplayName("Check a request is served even when the thread cannot be swept")
+    void checkSweepFailureReported() {
+        // Given: a request whose properties cannot be read
+        ContainerRequestContext requestContext = mock(ContainerRequestContext.class);
+        doThrow(new IllegalStateException("Recycled")).when(requestContext).getProperty(any());
+
+        // When
+        assertDoesNotThrow(() -> feature.filter(requestContext));
+
+        // Then
+        assertNotNull(listAppender.findFirstMessage("Unable to sweep the entries a request left in MDC"));
     }
 
     @Test

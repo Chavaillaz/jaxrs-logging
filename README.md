@@ -302,9 +302,11 @@ Every MDC entry the library creates is removed once the request has been logged.
 on a different thread than the one that started it (a resumed `@Suspended` response, a reactive resource
 method), the removal cannot reach the thread that set them, and a wrapper restoring the context map it saved
 before the request completed puts them back, so the library also sweeps its own leftovers at the start of
-every request - mapped keys included, whose names are only known once the client has sent the request. The
-same goes for a request failing with an exception no `ExceptionMapper` handles, on a runtime answering it
-outside of JAX-RS (see [Compatibility](#compatibility)).
+every request, logged or not, before the runtime matches it to a resource method - mapped keys included,
+whose names are only known once the client has sent the request. The same goes for a request failing with an
+exception no `ExceptionMapper` handles, on a runtime answering it outside of JAX-RS (see
+[Compatibility](#compatibility)). What the runtime does not serve still finds them on the thread: a servlet
+filter running before it, or another servlet.
 
 Automatic mapping never copies a credential-carrying header (`Authorization`, `Cookie`, `X-Api-Key`, ...)
 into MDC, as `auto = true` is a blanket "map whatever the client sent" instruction and is otherwise an easy
@@ -495,9 +497,8 @@ naming the same parameter at a more specific site (see [MDC Mappings](#mdc-mappi
 
 `LoggedFeature` reads these annotations once per resource method, as the application is deployed, so none of
 the reflection above happens on a request, and a resource method carrying none of them gets no filter of the
-library but the one removing what a request logged earlier may have left on the thread serving it. An
-annotation that cannot be read - a `filters` class missing at runtime, say - is reported as the application
-starts, and the method logs no body rather than one whose redaction cannot be guaranteed.
+library. An annotation that cannot be read - a `filters` class missing at runtime, say - is reported as the
+application starts, and the method logs no body rather than one whose redaction cannot be guaranteed.
 
 ## Client calls
 

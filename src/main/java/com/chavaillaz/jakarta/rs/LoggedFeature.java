@@ -8,11 +8,13 @@ import static java.util.Objects.requireNonNull;
 import static java.util.Objects.requireNonNullElse;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
+import jakarta.annotation.Priority;
 import jakarta.ws.rs.ConstrainedTo;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.DynamicFeature;
+import jakarta.ws.rs.container.PreMatching;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.FeatureContext;
@@ -48,15 +50,23 @@ import com.chavaillaz.jakarta.rs.internal.LoggingGuard;
  * cover the latter; with an interceptor capturing their bodies after any entity coder, for the methods logging
  * one, so the entity is captured rather than its transfer encoding.
  * <p>
+ * The feature is also the first filter of every request, before the runtime matches it: what a request logged
+ * earlier may have left on the thread is removed there, so no line of the next one carries it, not even when that
+ * one is not logged, or matches no resource method.
+ * <p>
  * It is configured through a {@code ContextResolver<LoggedFeatureConfiguration>} of the application (see
  * {@link LoggedFeatureConfiguration}), or constructed with its configuration by an application registering its
  * providers explicitly. Register a single one, configured rather than subclassed: RESTEasy and Jersey keep one
  * filter of a class per resource method, so a second feature, a subclass next to the one a container discovers,
- * would leave which of them logs a request to the order they are configured in.
+ * would leave which of them logs a request to the order they are configured in. A subclass has to repeat the
+ * annotations of this class, which most runtimes read on the class registered alone. Registered for given
+ * contracts, or with a priority, the feature may no longer be the first filter of every request.
  */
 @Provider
 @ConstrainedTo(SERVER)
-public class LoggedFeature implements DynamicFeature {
+@PreMatching
+@Priority(Integer.MIN_VALUE)
+public class LoggedFeature implements DynamicFeature, ContainerRequestFilter {
 
     /**
      * Logger the requests, their bodies and the failures to log them are written to.
@@ -136,10 +146,8 @@ public class LoggedFeature implements DynamicFeature {
      * {@inheritDoc}
      * <p>
      * Registers the filter logging the requests of the given resource method if it carries an annotation of
-     * this library, with the interceptor capturing its bodies if it logs any. The other methods get a filter
-     * removing from the thread serving their requests what a request logged earlier may have left there, as
-     * one completed on another thread does. A method whose annotations cannot be read is reported, and served
-     * unlogged.
+     * this library, with the interceptor capturing its bodies if it logs any. The other methods get nothing, nor
+     * does one whose annotations cannot be read, which is reported and served unlogged.
      */
     @Override
     public void configure(ResourceInfo resourceInfo, FeatureContext context) {
@@ -148,7 +156,6 @@ public class LoggedFeature implements DynamicFeature {
             return resolver.isLogged(resource) ? filterFor(resource) : null;
         }, null);
         if (filter == null) {
-            context.register(new SweepFilter(), HEADER_DECORATOR);
             return;
         }
         context.register(filter, HEADER_DECORATOR);
@@ -156,6 +163,24 @@ public class LoggedFeature implements DynamicFeature {
             // After the entity coders, which a lower priority runs inside
             context.register(new BodyInterceptor(filter), ENTITY_CODER + 100);
         }
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Removes from the thread serving the request what one logged earlier may have left there: one completed on
+     * another thread, or one whose completion the runtime never reached, as Apache CXF answering an exception no
+     * mapper handles.
+     */
+    @Override
+    public void filter(ContainerRequestContext requestContext) {
+        LoggingGuard.safely(log, "Unable to sweep the entries a request left in MDC, the request itself is left unaffected", () -> {
+            // Unless the request started already, the thread carrying its entries: a servlet forwarded it, or a
+            // subclass that is not annotated as this class runs once it is matched
+            if (RequestState.find(requestContext) == null) {
+                RequestMdc.sweep();
+            }
+        });
     }
 
     /**
@@ -286,26 +311,6 @@ public class LoggedFeature implements DynamicFeature {
         @Override
         public String toString() {
             return (resourceClass == null ? "?" : resourceClass.getName()) + "#" + (resourceMethod == null ? "?" : resourceMethod.getName());
-        }
-
-    }
-
-    /**
-     * Removes from the thread serving a request of a resource method no feature logs what a request logged
-     * earlier may have left there (see {@link RequestMdc#sweep()}): one completed on another thread, or one
-     * whose completion the runtime never reached, as Apache CXF answering an exception no mapper handles.
-     */
-    @ConstrainedTo(SERVER)
-    private static final class SweepFilter implements ContainerRequestFilter {
-
-        @Override
-        public void filter(ContainerRequestContext requestContext) {
-            LoggingGuard.safely(log, "Unable to sweep the entries a request left in MDC, the request itself is left unaffected", () -> {
-                // Unless a filter logging the request started it, whose entries the thread now carries
-                if (RequestState.find(requestContext) == null) {
-                    RequestMdc.sweep();
-                }
-            });
         }
 
     }

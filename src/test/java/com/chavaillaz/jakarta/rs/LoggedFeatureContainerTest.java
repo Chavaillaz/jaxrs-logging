@@ -11,6 +11,7 @@ import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_URI;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_STATUS;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.HEADER;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
+import static jakarta.ws.rs.RuntimeType.SERVER;
 import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.commons.lang3.StringUtils.LF;
@@ -20,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.annotation.Priority;
+import jakarta.ws.rs.ConstrainedTo;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
@@ -28,10 +30,14 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.AsyncResponse;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
+import jakarta.ws.rs.container.PreMatching;
 import jakarta.ws.rs.container.Suspended;
+import jakarta.ws.rs.core.Feature;
+import jakarta.ws.rs.core.FeatureContext;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.ws.rs.ext.ContextResolver;
@@ -48,6 +54,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import org.apache.logging.log4j.core.LogEvent;
 import org.jboss.resteasy.core.SynchronousDispatcher;
@@ -56,10 +64,15 @@ import org.jboss.resteasy.mock.MockDispatcherFactory;
 import org.jboss.resteasy.mock.MockHttpRequest;
 import org.jboss.resteasy.mock.MockHttpResponse;
 import org.jboss.resteasy.spi.Dispatcher;
+import org.jboss.resteasy.spi.ResteasyProviderFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.MDC;
 import org.slf4j.event.Level;
 
@@ -299,24 +312,107 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         assertTrue(left == null || left.isEmpty(), () -> "Left in MDC: " + left);
     }
 
-    @Test
-    @DisplayName("Check a request of a resource no feature logs is served without what a request logged left on the thread")
-    void checkLeftoversSweptBeforeUnloggedRequest() throws Exception {
-        // Given: a request whose response MdcPropagation completes on the thread serving it, restoring after the
-        // context map it saved before - the entries of the request included
-        MockHttpRequest resumed = MockHttpRequest.get("/resumed").header(REQUEST_ID_HEADER, "abc-123");
-        MockHttpResponse resumedResponse = new MockHttpResponse();
-        resumed.setAsynchronousContext(new SynchronousExecutionContext((SynchronousDispatcher) dispatcher, resumed, resumedResponse));
-        dispatcher.invoke(resumed, resumedResponse);
-        assertEquals(200, resumedResponse.getStatus());
+    /**
+     * Leaves the entries of a request on this thread: its response is completed there by MdcPropagation, which
+     * restores after the context map it saved before, the entries of the request included.
+     *
+     * @param dispatcher The dispatcher serving the request
+     */
+    private static void leaveEntriesOnThread(Dispatcher dispatcher) throws Exception {
+        MockHttpRequest resumed = MockHttpRequest.get("/resumed").header(REQUEST_ID_HEADER, "abc-123").header("X-Tenant", "acme");
+        MockHttpResponse response = new MockHttpResponse();
+        resumed.setAsynchronousContext(new SynchronousExecutionContext((SynchronousDispatcher) dispatcher, resumed, response));
+        dispatcher.invoke(resumed, response);
+        assertEquals(200, response.getStatus());
         assertEquals("abc-123", MDC.get("request-id"));
+        assertEquals("acme", MDC.get("header-X-Tenant"));
+    }
 
-        // When: a request of a resource carrying no annotation of this library follows on the thread
-        MockHttpResponse response = invoke(MockHttpRequest.get("/plain/mdc"));
+    @ParameterizedTest(name = "{0} {1} answered with {4}")
+    @CsvSource({
+            "GET, /plain/mdc, text/plain, , 200",
+            "GET, /nowhere, text/plain, , 404",
+            "DELETE, /plain, text/plain, , 405",
+            "GET, /plain/mdc, image/png, , 406",
+            "POST, /plain, text/plain, image/png, 415"
+    })
+    @DisplayName("Check a request no feature logs is served without what a request logged left on the thread, matching a resource method or not")
+    void checkLeftoversSweptBeforeUnloggedRequest(String method, String path, String accept, String contentType, int status) throws Exception {
+        // Given
+        dispatcher.getProviderFactory().registerProvider(TellingMapper.class);
+        leaveEntriesOnThread(dispatcher);
+
+        // When: a request follows on the thread, answered with the context map it is served with
+        MockHttpRequest request = MockHttpRequest.create(method, path).accept(accept);
+        if (contentType != null) {
+            request.contentType(contentType).content("hello".getBytes(UTF_8));
+        }
+        MockHttpResponse response = invoke(request);
 
         // Then: served without them
-        assertEquals(200, response.getStatus());
+        assertEquals(status, response.getStatus());
         assertTrue(response.getContentAsString().matches("null|\\{}"), response.getContentAsString());
+    }
+
+    @Test
+    @DisplayName("Check a filter running before the one of the feature sees nothing a request logged left on the thread")
+    void checkLeftoversSweptBeforeAuthentication() throws Exception {
+        // Given
+        dispatcher.getProviderFactory().registerProvider(TellingFilter.class);
+        leaveEntriesOnThread(dispatcher);
+
+        // When: an authentication filter answers with the context map it runs with
+        MockHttpResponse response = invoke(MockHttpRequest.get("/article").header("X-Tell", "true"));
+
+        // Then
+        assertEquals(403, response.getStatus());
+        assertTrue(response.getContentAsString().matches("null|\\{}"), response.getContentAsString());
+    }
+
+    @Test
+    @DisplayName("Check an entry the application puts before the request is matched is kept, even equal to one left on the thread")
+    void checkEntryPutBeforeMatchingKept() throws Exception {
+        // Given: a request logged with a tenant, which a filter of the application puts itself for the next one
+        leaveEntriesOnThread(dispatcher);
+        dispatcher.getProviderFactory().registerProvider(TenantFilter.class);
+
+        // When
+        MockHttpResponse response = invoke(MockHttpRequest.get("/plain/mdc").header("X-Tenant", "acme"));
+
+        // Then
+        assertEquals("{header-X-Tenant=acme}", response.getContentAsString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("registrations")
+    @DisplayName("Check what a request logged left on the thread is swept however the application registers the feature")
+    void checkLeftoversSweptHoweverRegistered(String way, Consumer<ResteasyProviderFactory> registration) throws Exception {
+        // Given
+        Dispatcher registering = MockDispatcherFactory.createDispatcher();
+        registration.accept(registering.getProviderFactory());
+        registering.getProviderFactory().registerProvider(TellingMapper.class);
+        registering.getRegistry().addPerRequestResource(ResumedResource.class);
+        leaveEntriesOnThread(registering);
+        assertEquals(1, lines("Processed"));
+
+        // When
+        MockHttpResponse response = invoke(registering, MockHttpRequest.get("/nowhere"));
+
+        // Then
+        assertEquals(404, response.getStatus());
+        assertTrue(response.getContentAsString().matches("null|\\{}"), response.getContentAsString());
+    }
+
+    static Stream<Arguments> registrations() {
+        return Stream.of(
+                registration("class", factory -> factory.registerProvider(LoggedFeature.class)),
+                registration("instance", factory -> factory.registerProviderInstance(new LoggedFeature(LoggedFeatureConfiguration.defaults()))),
+                registration("feature of the application", factory -> factory.registerProvider(ApplicationFeature.class)),
+                registration("subclass repeating its annotations", factory -> factory.registerProvider(AnnotatedFeature.class)));
+    }
+
+    private static Arguments registration(String way, Consumer<ResteasyProviderFactory> registration) {
+        return Arguments.of(way, registration);
     }
 
     @Test
@@ -985,6 +1081,75 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         public Response toResponse(IllegalStateException exception) {
             return Response.status(503).type(TEXT_PLAIN).entity("unavailable").build();
         }
+
+    }
+
+    /**
+     * Answers a request with the context map its failure is handled with, a line logged there being labelled with.
+     */
+    @Provider
+    public static class TellingMapper implements ExceptionMapper<WebApplicationException> {
+
+        @Override
+        public Response toResponse(WebApplicationException exception) {
+            return Response.status(exception.getResponse().getStatus())
+                    .type(TEXT_PLAIN)
+                    .entity(String.valueOf(MDC.getCopyOfContextMap()))
+                    .build();
+        }
+
+    }
+
+    /**
+     * Stands in for an authentication filter as well, answering with the context map it runs with.
+     */
+    @Priority(Priorities.AUTHENTICATION)
+    public static class TellingFilter implements ContainerRequestFilter {
+
+        @Override
+        public void filter(ContainerRequestContext requestContext) {
+            if (requestContext.getHeaderString("X-Tell") != null) {
+                requestContext.abortWith(Response.status(403).type(TEXT_PLAIN).entity(String.valueOf(MDC.getCopyOfContextMap())).build());
+            }
+        }
+
+    }
+
+    /**
+     * Describes a request before it is matched with entries of the application, one named as the entry of a mapping.
+     */
+    @PreMatching
+    @Priority(Integer.MIN_VALUE + 1)
+    public static class TenantFilter implements ContainerRequestFilter {
+
+        @Override
+        public void filter(ContainerRequestContext requestContext) {
+            MDC.put("header-X-Tenant", requestContext.getHeaderString("X-Tenant"));
+        }
+
+    }
+
+    /**
+     * Feature an application registers the one of this library with, next to other providers of its own.
+     */
+    public static class ApplicationFeature implements Feature {
+
+        @Override
+        public boolean configure(FeatureContext context) {
+            context.register(new LoggedFeature());
+            return true;
+        }
+
+    }
+
+    /**
+     * Subclass of the feature declared as the feature is, the annotations of a provider not being inherited.
+     */
+    @Provider
+    @ConstrainedTo(SERVER)
+    @PreMatching
+    @Priority(Integer.MIN_VALUE)
+    public static class AnnotatedFeature extends LoggedFeature {
 
     }
 
