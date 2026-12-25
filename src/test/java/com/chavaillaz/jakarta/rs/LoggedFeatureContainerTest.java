@@ -10,6 +10,9 @@ import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_METHOD;
 import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_URI;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_STATUS;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.HEADER;
+import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
+import static jakarta.ws.rs.RuntimeType.SERVER;
+import static jakarta.ws.rs.core.MediaType.SERVER_SENT_EVENTS;
 import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.commons.lang3.StringUtils.LF;
@@ -19,33 +22,46 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.annotation.Priority;
+import jakarta.ws.rs.ConstrainedTo;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.AsyncResponse;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
+import jakarta.ws.rs.container.PreMatching;
 import jakarta.ws.rs.container.Suspended;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.Feature;
+import jakarta.ws.rs.core.FeatureContext;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.ws.rs.ext.ContextResolver;
 import jakarta.ws.rs.ext.ExceptionMapper;
 import jakarta.ws.rs.ext.Provider;
+import jakarta.ws.rs.sse.Sse;
+import jakarta.ws.rs.sse.SseEventSink;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.Reader;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import org.apache.logging.log4j.core.LogEvent;
 import org.jboss.resteasy.core.SynchronousDispatcher;
@@ -54,10 +70,16 @@ import org.jboss.resteasy.mock.MockDispatcherFactory;
 import org.jboss.resteasy.mock.MockHttpRequest;
 import org.jboss.resteasy.mock.MockHttpResponse;
 import org.jboss.resteasy.spi.Dispatcher;
+import org.jboss.resteasy.spi.ResteasyProviderFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.MDC;
 import org.slf4j.event.Level;
 
@@ -92,6 +114,7 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         dispatcher.getRegistry().addPerRequestResource(PlainResource.class);
         dispatcher.getRegistry().addPerRequestResource(ConcreteResource.class);
         dispatcher.getRegistry().addPerRequestResource(UploadResource.class);
+        dispatcher.getRegistry().addPerRequestResource(SecretResource.class);
     }
 
     /**
@@ -171,6 +194,22 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         // Then
         assertEquals("abc-123", processed().getContextData().getValue("request-id"));
         assertEquals("abc-123", response.getOutputHeaders().getFirst(REQUEST_ID_HEADER));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/constant", "/constant/thrown"})
+    @DisplayName("Check requests answered with the same response each get their own identifier")
+    void checkOwnIdentifierReturnedWithSameResponse(String path) throws Exception {
+        // Given
+        Dispatcher constant = dispatcherWith(LoggedFeatureConfiguration.defaults(), ConstantResource.class);
+
+        for (String requestId : List.of("first", "second")) {
+            // When
+            MockHttpResponse response = invoke(constant, MockHttpRequest.get(path).header(REQUEST_ID_HEADER, requestId));
+
+            // Then
+            assertEquals(List.of(requestId), response.getOutputHeaders().get(REQUEST_ID_HEADER));
+        }
     }
 
     @Test
@@ -296,24 +335,106 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         assertTrue(left == null || left.isEmpty(), () -> "Left in MDC: " + left);
     }
 
-    @Test
-    @DisplayName("Check a request of a resource no feature logs is served without what a request logged left on the thread")
-    void checkLeftoversSweptBeforeUnloggedRequest() throws Exception {
-        // Given: a request whose response MdcPropagation completes on the thread serving it, restoring after the
-        // context map it saved before - the entries of the request included
-        MockHttpRequest resumed = MockHttpRequest.get("/resumed").header(REQUEST_ID_HEADER, "abc-123");
-        MockHttpResponse resumedResponse = new MockHttpResponse();
-        resumed.setAsynchronousContext(new SynchronousExecutionContext((SynchronousDispatcher) dispatcher, resumed, resumedResponse));
-        dispatcher.invoke(resumed, resumedResponse);
-        assertEquals(200, resumedResponse.getStatus());
+    /**
+     * Leaves the entries of a request on this thread: its response is completed there by MdcPropagation, which
+     * restores after the context map it saved before, the entries of the request included.
+     *
+     * @param dispatcher The dispatcher serving the request
+     */
+    private static void leaveEntriesOnThread(Dispatcher dispatcher) throws Exception {
+        MockHttpResponse response = serveAsynchronously(dispatcher, MockHttpRequest.get("/resumed")
+                .header(REQUEST_ID_HEADER, "abc-123")
+                .header("X-Tenant", "acme"));
+        assertEquals(200, response.getStatus());
         assertEquals("abc-123", MDC.get("request-id"));
+        assertEquals("acme", MDC.get("header-X-Tenant"));
+    }
 
-        // When: a request of a resource carrying no annotation of this library follows on the thread
-        MockHttpResponse response = invoke(MockHttpRequest.get("/plain/mdc"));
+    @ParameterizedTest(name = "{0} {1} answered with {4}")
+    @CsvSource({
+            "GET, /plain/mdc, text/plain, , 200",
+            "GET, /nowhere, text/plain, , 404",
+            "DELETE, /plain, text/plain, , 405",
+            "GET, /plain/mdc, image/png, , 406",
+            "POST, /plain, text/plain, image/png, 415"
+    })
+    @DisplayName("Check a request no feature logs is served without what a request logged left on the thread, matching a resource method or not")
+    void checkLeftoversSweptBeforeUnloggedRequest(String method, String path, String accept, String contentType, int status) throws Exception {
+        // Given
+        dispatcher.getProviderFactory().registerProvider(TellingMapper.class);
+        leaveEntriesOnThread(dispatcher);
+
+        // When: a request follows on the thread, answered with the context map it is served with
+        MockHttpRequest request = MockHttpRequest.create(method, path).accept(accept);
+        if (contentType != null) {
+            request.contentType(contentType).content("hello".getBytes(UTF_8));
+        }
+        MockHttpResponse response = invoke(request);
 
         // Then: served without them
-        assertEquals(200, response.getStatus());
+        assertEquals(status, response.getStatus());
         assertTrue(response.getContentAsString().matches("null|\\{}"), response.getContentAsString());
+    }
+
+    @Test
+    @DisplayName("Check a filter running before the one of the feature sees nothing a request logged left on the thread")
+    void checkLeftoversSweptBeforeAuthentication() throws Exception {
+        // Given
+        dispatcher.getProviderFactory().registerProvider(TellingFilter.class);
+        leaveEntriesOnThread(dispatcher);
+
+        // When: an authentication filter answers with the context map it runs with
+        MockHttpResponse response = invoke(MockHttpRequest.get("/article").header("X-Tell", "true"));
+
+        // Then
+        assertEquals(403, response.getStatus());
+        assertTrue(response.getContentAsString().matches("null|\\{}"), response.getContentAsString());
+    }
+
+    @Test
+    @DisplayName("Check an entry the application puts before the request is matched is kept, even equal to one left on the thread")
+    void checkEntryPutBeforeMatchingKept() throws Exception {
+        // Given: a request logged with a tenant, which a filter of the application puts itself for the next one
+        leaveEntriesOnThread(dispatcher);
+        dispatcher.getProviderFactory().registerProvider(TenantFilter.class);
+
+        // When
+        MockHttpResponse response = invoke(MockHttpRequest.get("/plain/mdc").header("X-Tenant", "acme"));
+
+        // Then
+        assertEquals("{header-X-Tenant=acme}", response.getContentAsString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("registrations")
+    @DisplayName("Check what a request logged left on the thread is swept however the application registers the feature")
+    void checkLeftoversSweptHoweverRegistered(String way, Consumer<ResteasyProviderFactory> registration) throws Exception {
+        // Given
+        Dispatcher registering = MockDispatcherFactory.createDispatcher();
+        registration.accept(registering.getProviderFactory());
+        registering.getProviderFactory().registerProvider(TellingMapper.class);
+        registering.getRegistry().addPerRequestResource(ResumedResource.class);
+        leaveEntriesOnThread(registering);
+        assertEquals(1, lines("Processed"));
+
+        // When
+        MockHttpResponse response = invoke(registering, MockHttpRequest.get("/nowhere"));
+
+        // Then
+        assertEquals(404, response.getStatus());
+        assertTrue(response.getContentAsString().matches("null|\\{}"), response.getContentAsString());
+    }
+
+    static Stream<Arguments> registrations() {
+        return Stream.of(
+                registration("class", factory -> factory.registerProvider(LoggedFeature.class)),
+                registration("instance", factory -> factory.registerProviderInstance(new LoggedFeature(LoggedFeatureConfiguration.defaults()))),
+                registration("feature of the application", factory -> factory.registerProvider(ApplicationFeature.class)),
+                registration("subclass repeating its annotations", factory -> factory.registerProvider(AnnotatedFeature.class)));
+    }
+
+    private static Arguments registration(String way, Consumer<ResteasyProviderFactory> registration) {
+        return Arguments.of(way, registration);
     }
 
     @Test
@@ -339,6 +460,26 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         assertNotNull(processed().getContextData().getValue("request-identifier"));
         Map<String, String> left = MDC.getCopyOfContextMap();
         assertTrue(left == null || left.isEmpty(), () -> "Left in MDC: " + left);
+    }
+
+    @Test
+    @DisplayName("Check a path parameter configured as sensitive is masked in every line and in MDC")
+    void checkSensitivePathParameterMasked() throws Exception {
+        // Given
+        Dispatcher configured = dispatcherWith(LoggedFeatureConfiguration.builder()
+                .sensitiveParameters((type, name) -> type == PATH && "token".equals(name))
+                .build(), ResetResource.class);
+
+        // When
+        MockHttpResponse response = invoke(configured, MockHttpRequest.post("/reset/SEC%52ET%20TOKEN/steps/2")
+                .contentType(TEXT_PLAIN)
+                .content("hello".getBytes(UTF_8)));
+
+        // Then
+        assertEquals("reset SECRET TOKEN", response.getContentAsString());
+        assertEquals("Received POST /reset/***/steps/2" + LF + "hello", received().getMessage().getFormattedMessage());
+        assertTrue(processed().getMessage().getFormattedMessage().startsWith("Processed POST /reset/***/steps/2 with status 200"));
+        assertEquals("/reset/***/steps/2", processed().getContextData().getValue("request-uri"));
     }
 
     @Test
@@ -376,6 +517,24 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         assertEquals(200, response.getStatus());
         assertEquals("head hello", response.getContentAsString());
         assertEquals("Received POST /upload/head" + LF + "hello", received().getMessage().getFormattedMessage());
+    }
+
+    @Test
+    @DisplayName("Check the secrets of bodies without a content type are not logged, no filter being able to mask them")
+    void checkSecretsOfUntypedBodiesNotLogged() throws Exception {
+        // Given: a client sending no content type, to a resource declaring none
+        MockHttpRequest request = MockHttpRequest.post("/secrets")
+                .content("{\"secret-code\": \"hunter2\"}".getBytes(UTF_8));
+
+        // When
+        MockHttpResponse response = invoke(request);
+
+        // Then: dropped, rather than logged as the hexadecimal they are rendered as without a filter
+        assertEquals("{\"secret-code\": \"hunter2\"}", response.getContentAsString());
+        assertNotNull(listAppender.findFirstMessage(
+                "Received POST /secrets" + LF + "[body dropped: its filters cannot read */*, 26 bytes]"));
+        assertTrue(processed().getMessage().getFormattedMessage()
+                .endsWith(LF + "[body dropped: its filters cannot read application/octet-stream, 26 bytes]"));
     }
 
     @Test
@@ -552,6 +711,65 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         assertEquals(Level.INFO.name(), event.getLevel().name());
     }
 
+    @Test
+    @DisplayName("Check a method sending events keeps the entries of its request until it is done, but for those of the response")
+    void checkEntriesKeptWhileSendingEvents() throws Exception {
+        // Given: a method recording the context map it goes on with after each event
+        Dispatcher sending = dispatcherWith(LoggedFeatureConfiguration.defaults(), PlainResource.class);
+        EventResource resource = new EventResource();
+        sending.getRegistry().addSingletonResource(resource);
+
+        // When
+        MockHttpResponse response = serveAsynchronously(sending, MockHttpRequest.get("/events")
+                .header(REQUEST_ID_HEADER, "abc-123")
+                .header("X-Tenant", "acme"));
+
+        // Then: the request is logged with its first event, and the following ones are sent as part of it still
+        assertEquals(200, response.getStatus());
+        assertEquals("data: first\n\ndata: second", response.getContentAsString().strip());
+        assertEquals("abc-123", response.getOutputHeaders().getFirst(REQUEST_ID_HEADER));
+        assertEquals(1, lines("Processed"));
+        LogEvent event = processed();
+        String line = event.getMessage().getFormattedMessage();
+        assertTrue(line.matches("Processed GET /events with status 200 in \\d+ms, later events not included"), line);
+        assertEquals("200", event.getContextData().getValue("response-status"));
+        assertNotNull(event.getContextData().getValue("duration"));
+        Map<String, String> entries = Map.of("request-id", "abc-123", "request-method", "GET", "request-uri", "/events",
+                "resource-class", "EventResource", "resource-method", "send", "tenant", "acme");
+        assertEquals(List.of(entries, entries), resource.contexts);
+
+        // And: nothing of it is left for the next request
+        assertTrue(invoke(sending, MockHttpRequest.get("/plain/mdc")).getContentAsString().matches("null|\\{}"));
+    }
+
+    @Test
+    @DisplayName("Check an error a method answers instead of sending events is logged as any other")
+    void checkErrorInsteadOfEventsLogged() throws Exception {
+        // Given
+        Dispatcher sending = dispatcherWith(LoggedFeatureConfiguration.defaults(), EventResource.class);
+
+        // When
+        MockHttpResponse response = serveAsynchronously(sending, MockHttpRequest.get("/events/refused"));
+
+        // Then
+        assertEquals(409, response.getStatus());
+        String line = processed().getMessage().getFormattedMessage();
+        assertTrue(line.matches("Processed GET /events/refused with status 409 in \\d+ms"), line);
+
+        // And: its entries are removed with it, the method being done
+        assertNull(MDC.get("request-id"));
+    }
+
+    /**
+     * Serves a request suspended by its resource method, on this thread.
+     */
+    private static MockHttpResponse serveAsynchronously(Dispatcher dispatcher, MockHttpRequest request) {
+        MockHttpResponse response = new MockHttpResponse();
+        request.setAsynchronousContext(new SynchronousExecutionContext((SynchronousDispatcher) dispatcher, request, response));
+        dispatcher.invoke(request, response);
+        return response;
+    }
+
     LogEvent processed() {
         LogEvent event = listAppender.findFirstMessage("Processed");
         assertNotNull(event, "No Processed line was logged");
@@ -621,6 +839,31 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
             try (upload) {
                 return "text " + upload.read();
             }
+        }
+
+    }
+
+    @Path("/reset/{token}")
+    @Logged(@LoggedBody(value = LOG, directions = REQUEST))
+    public static class ResetResource {
+
+        @POST
+        @Path("/steps/{step}")
+        @Consumes(TEXT_PLAIN)
+        @Produces(TEXT_PLAIN)
+        public String reset(@PathParam("token") String token, String confirmation) {
+            return "reset " + token;
+        }
+
+    }
+
+    @Path("/secrets")
+    @Logged(@LoggedBody(value = LOG, filters = SensitiveBodyFilter.class))
+    public static class SecretResource {
+
+        @POST
+        public String create(String secret) {
+            return secret;
         }
 
     }
@@ -832,6 +1075,57 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
     }
 
     /**
+     * Answers every request with the same response, returned or thrown.
+     */
+    @Logged
+    @Path("/constant")
+    public static class ConstantResource {
+
+        static final Response ACCEPTED = Response.accepted().build();
+        static final WebApplicationException GONE = new WebApplicationException(Response.status(410).build());
+
+        @GET
+        public Response get() {
+            return ACCEPTED;
+        }
+
+        @GET
+        @Path("/thrown")
+        public Response fail() {
+            throw GONE;
+        }
+
+    }
+
+    /**
+     * Sends events, or refuses to.
+     */
+    @Path("/events")
+    @LoggedMapping(type = HEADER, paramNames = "X-Tenant", mdcKey = "tenant")
+    public static class EventResource {
+
+        final List<Map<String, String>> contexts = new ArrayList<>();
+
+        @GET
+        @Produces(SERVER_SENT_EVENTS)
+        public void send(@Context SseEventSink sink, @Context Sse sse) throws IOException {
+            for (String data : List.of("first", "second")) {
+                sink.send(sse.newEvent(data));
+                contexts.add(MDC.getCopyOfContextMap());
+            }
+            sink.close();
+        }
+
+        @GET
+        @Path("/refused")
+        @Produces(SERVER_SENT_EVENTS)
+        public void refuse(@Context SseEventSink sink) {
+            throw new WebApplicationException(Response.status(409).type(TEXT_PLAIN).entity("busy").build());
+        }
+
+    }
+
+    /**
      * Clears the MDC of the thread serving it, as an application may do with its own entries in mind.
      */
     @Path("/clearing")
@@ -919,6 +1213,75 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         public Response toResponse(IllegalStateException exception) {
             return Response.status(503).type(TEXT_PLAIN).entity("unavailable").build();
         }
+
+    }
+
+    /**
+     * Answers a request with the context map its failure is handled with, a line logged there being labelled with.
+     */
+    @Provider
+    public static class TellingMapper implements ExceptionMapper<WebApplicationException> {
+
+        @Override
+        public Response toResponse(WebApplicationException exception) {
+            return Response.status(exception.getResponse().getStatus())
+                    .type(TEXT_PLAIN)
+                    .entity(String.valueOf(MDC.getCopyOfContextMap()))
+                    .build();
+        }
+
+    }
+
+    /**
+     * Stands in for an authentication filter as well, answering with the context map it runs with.
+     */
+    @Priority(Priorities.AUTHENTICATION)
+    public static class TellingFilter implements ContainerRequestFilter {
+
+        @Override
+        public void filter(ContainerRequestContext requestContext) {
+            if (requestContext.getHeaderString("X-Tell") != null) {
+                requestContext.abortWith(Response.status(403).type(TEXT_PLAIN).entity(String.valueOf(MDC.getCopyOfContextMap())).build());
+            }
+        }
+
+    }
+
+    /**
+     * Describes a request before it is matched with entries of the application, one named as the entry of a mapping.
+     */
+    @PreMatching
+    @Priority(Integer.MIN_VALUE + 1)
+    public static class TenantFilter implements ContainerRequestFilter {
+
+        @Override
+        public void filter(ContainerRequestContext requestContext) {
+            MDC.put("header-X-Tenant", requestContext.getHeaderString("X-Tenant"));
+        }
+
+    }
+
+    /**
+     * Feature an application registers the one of this library with, next to other providers of its own.
+     */
+    public static class ApplicationFeature implements Feature {
+
+        @Override
+        public boolean configure(FeatureContext context) {
+            context.register(new LoggedFeature());
+            return true;
+        }
+
+    }
+
+    /**
+     * Subclass of the feature declared as the feature is, the annotations of a provider not being inherited.
+     */
+    @Provider
+    @ConstrainedTo(SERVER)
+    @PreMatching
+    @Priority(Integer.MIN_VALUE)
+    public static class AnnotatedFeature extends LoggedFeature {
 
     }
 

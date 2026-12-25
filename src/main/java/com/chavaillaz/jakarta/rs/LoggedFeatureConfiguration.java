@@ -52,7 +52,9 @@ import com.chavaillaz.jakarta.rs.internal.Sanitizer;
  * }
  * }</pre>
  * The resolver is asked for the class of the feature, and the default configuration applies when it resolves
- * none (see {@link #defaults()}). An application registering its providers explicitly passes the
+ * none (see {@link #defaults()}). One that fails is asked again, every ten seconds at most: until it succeeds,
+ * the default configuration applies with the value of every parameter masked, as nothing tells which ones the
+ * application keeps out of its logs. An application registering its providers explicitly passes the
  * configuration to {@link LoggedFeature#LoggedFeature(LoggedFeatureConfiguration)} instead.
  * <p>
  * It applies to every resource the feature logs, what varies from one to another being declared on the
@@ -104,8 +106,10 @@ public final class LoggedFeatureConfiguration {
     /**
      * Indicates whether the given parameter is named the way callers conventionally name a credential -
      * {@code Authorization}, {@code Cookie} or {@code X-Api-Key} for a header, {@code access_token},
-     * {@code password} or {@code client_secret} for a query parameter, among others, whatever their casing.
-     * The default of {@link Builder#sensitiveParameters(BiPredicate)}, to compose with.
+     * {@code password} or {@code client_secret} for a query parameter, among others, in any spelling:
+     * {@code accessToken} and {@code user[password]} are reported too, and so is any name ending like the one of a
+     * credential, such as {@code X-Acme-Token}. The default of {@link Builder#sensitiveParameters(BiPredicate)}, to
+     * compose with.
      * <p>
      * Path parameters are never reported: the application names them, not its callers.
      *
@@ -338,14 +342,20 @@ public final class LoggedFeatureConfiguration {
 
         /**
          * Sets which parameters have their value kept out of the logs: an automatic {@link LoggedMapping} skips
-         * them, and {@link LoggedField#REQUEST_PARAMETERS} masks the value of a query parameter, keeping its
-         * name. An explicit mapping naming a parameter is a deliberate decision, left alone.
+         * them, {@link LoggedField#REQUEST_PARAMETERS} masks the value of a query parameter, keeping its name,
+         * and {@link LoggedField#REQUEST_URI} the one of a path parameter, as do the lines showing that path. An
+         * explicit mapping naming a parameter is a deliberate decision, left alone.
+         * <p>
+         * A matrix parameter ({@code ;name=value}) is masked in the path when a query or a path parameter of its
+         * name would be. So is any parameter the predicate fails for.
          * <p>
          * Defaults to {@link #isCredential(MappingType, String)}, to compose with for an application knowing
-         * its own, for example to also mask a query parameter carrying a signed URL token:
+         * its own, for example to also mask a query parameter carrying the code of an OAuth flow, and the token
+         * a link to reset a password holds in its path:
          * <pre>{@code
          * .sensitiveParameters((type, name) -> isCredential(type, name)
-         *         || (type == QUERY && "url-signature".equalsIgnoreCase(name)))
+         *         || (type == QUERY && "code".equals(name))
+         *         || (type == PATH && "token".equals(name)))
          * }</pre>
          *
          * @param predicate Whether the value of the parameter of the given type and name must be kept out of the logs

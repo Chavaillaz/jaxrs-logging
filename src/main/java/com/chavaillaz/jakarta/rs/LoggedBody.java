@@ -51,7 +51,8 @@ public @interface LoggedBody {
     int limit() default DEFAULT_LIMIT;
 
     /**
-     * Filters applied to the body before it is logged, in the order declared.
+     * Filters applied to the body before it is logged, in the order declared. A body that is not text, which they
+     * cannot read, is dropped rather than logged as it is (see {@link BoundedBodyCapture}).
      *
      * @return The filters
      */

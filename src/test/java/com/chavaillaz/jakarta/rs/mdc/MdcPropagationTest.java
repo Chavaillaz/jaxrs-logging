@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -30,12 +31,15 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
 
+import com.chavaillaz.jakarta.rs.internal.ThreadEntries;
+
 @DisplayName("MDC propagation")
 class MdcPropagationTest {
 
     @AfterEach
     void clearMdc() {
         MDC.clear();
+        ThreadEntries.set(null);
     }
 
     @Test
@@ -114,6 +118,30 @@ class MdcPropagationTest {
 
         // Then
         assertNull(seenDuringRun.get());
+    }
+
+    @Test
+    @DisplayName("Check a thread carries the request of the wrapped task while running it, and none anymore afterwards")
+    void checkTaskLeavesNoRequestToItsThread() throws Exception {
+        // Given: a task of a request, which the entries recorded for it stand for
+        Map<String, String> entries = Map.of("request-id", "abc-123");
+        ThreadEntries.set(entries);
+        Callable<Map<String, String>> task = MdcPropagation.wrap(() -> ThreadEntries.get());
+        ExecutorService worker = newSingleThreadExecutor();
+
+        // When
+        Map<String, String> during;
+        Map<String, String> after;
+        try {
+            during = worker.submit(task).get();
+            after = worker.submit(() -> ThreadEntries.get()).get();
+        } finally {
+            worker.shutdown();
+        }
+
+        // Then
+        assertEquals(entries, during);
+        assertNull(after);
     }
 
     @Test

@@ -18,7 +18,8 @@ public enum LoggedField {
     REQUEST_METHOD("request-method"),
 
     /**
-     * Path of the request, relative to the base URI of the application and starting with a slash.
+     * Path of the request, relative to the base URI of the application and starting with a slash, the values of
+     * its sensitive parameters masked.
      */
     REQUEST_URI("request-uri"),
 
@@ -55,7 +56,8 @@ public enum LoggedField {
     RESOURCE_METHOD("resource-method"),
 
     /**
-     * Time taken to answer the request, writing the response entity included, in milliseconds.
+     * Time taken to answer the request, writing the response entity included, in milliseconds. A response sent
+     * part by part, as events are, counts up to its first part only.
      */
     DURATION("duration");
 

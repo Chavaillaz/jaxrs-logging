@@ -1,5 +1,6 @@
 package com.chavaillaz.jakarta.rs.mdc;
 
+import static java.util.Collections.unmodifiableMap;
 import static java.util.Objects.requireNonNull;
 
 import jakarta.ws.rs.container.AsyncResponse;
@@ -18,6 +19,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.MDC;
 
 import com.chavaillaz.jakarta.rs.LoggedFeature;
+import com.chavaillaz.jakarta.rs.internal.ThreadEntries;
 
 /**
  * Propagates the MDC context map of the calling thread to a task run on another one.
@@ -43,14 +45,13 @@ public final class MdcPropagation {
      */
     public static Runnable wrap(Runnable task) {
         requireNonNull(task, "task");
-        Map<String, String> context = MDC.getCopyOfContextMap();
+        Context context = Context.capture();
         return () -> {
-            Map<String, String> previous = MDC.getCopyOfContextMap();
-            setContext(context);
+            Context previous = context.apply();
             try {
                 task.run();
             } finally {
-                setContext(previous);
+                previous.restore();
             }
         };
     }
@@ -64,14 +65,13 @@ public final class MdcPropagation {
      */
     public static <T extends @Nullable Object> Callable<T> wrap(Callable<T> task) {
         requireNonNull(task, "task");
-        Map<String, String> context = MDC.getCopyOfContextMap();
+        Context context = Context.capture();
         return () -> {
-            Map<String, String> previous = MDC.getCopyOfContextMap();
-            setContext(context);
+            Context previous = context.apply();
             try {
                 return task.call();
             } finally {
-                setContext(previous);
+                previous.restore();
             }
         };
     }
@@ -134,7 +134,7 @@ public final class MdcPropagation {
      */
     public static <T extends @Nullable Object> Supplier<T> wrapSupplier(Supplier<T> task) {
         requireNonNull(task, "task");
-        Map<String, String> context = MDC.getCopyOfContextMap();
+        Context context = Context.capture();
         return () -> inContext(context, task);
     }
 
@@ -150,7 +150,7 @@ public final class MdcPropagation {
      */
     public static <T extends @Nullable Object, R extends @Nullable Object> Function<T, R> wrapFunction(Function<T, R> task) {
         requireNonNull(task, "task");
-        Map<String, String> context = MDC.getCopyOfContextMap();
+        Context context = Context.capture();
         return value -> inContext(context, () -> task.apply(value));
     }
 
@@ -164,7 +164,7 @@ public final class MdcPropagation {
      */
     public static <T extends @Nullable Object> Consumer<T> wrapConsumer(Consumer<T> task) {
         requireNonNull(task, "task");
-        Map<String, String> context = MDC.getCopyOfContextMap();
+        Context context = Context.capture();
         return value -> inContext(context, () -> {
             task.accept(value);
             return null;
@@ -184,7 +184,7 @@ public final class MdcPropagation {
      */
     public static <T extends @Nullable Object, U extends @Nullable Object, R extends @Nullable Object> BiFunction<T, U, R> wrapBiFunction(BiFunction<T, U, R> task) {
         requireNonNull(task, "task");
-        Map<String, String> context = MDC.getCopyOfContextMap();
+        Context context = Context.capture();
         return (first, second) -> inContext(context, () -> task.apply(first, second));
     }
 
@@ -199,7 +199,7 @@ public final class MdcPropagation {
      */
     public static <T extends @Nullable Object, U extends @Nullable Object> BiConsumer<T, U> wrapBiConsumer(BiConsumer<T, U> task) {
         requireNonNull(task, "task");
-        Map<String, String> context = MDC.getCopyOfContextMap();
+        Context context = Context.capture();
         return (first, second) -> inContext(context, () -> {
             task.accept(first, second);
             return null;
@@ -226,33 +226,74 @@ public final class MdcPropagation {
      */
     public static AsyncResponse wrap(AsyncResponse response) {
         requireNonNull(response, "response");
-        return new MdcPropagatingAsyncResponse(response, MDC.getCopyOfContextMap());
+        return new MdcPropagatingAsyncResponse(response, Context.capture());
     }
 
     /**
-     * Runs the given action with the given context map, giving the running thread its own back once done.
+     * Runs the given action with the given context, giving the running thread its own back once done.
      *
-     * @param context The context map to apply while running the action, {@code null} to run it with none
+     * @param context The context to apply while running the action
      * @param action  The action to run
      * @param <T>     The type of the result returned by the action
      * @return The result of the action
      */
-    static <T extends @Nullable Object> T inContext(@Nullable Map<String, String> context, Supplier<T> action) {
-        Map<String, String> previous = MDC.getCopyOfContextMap();
-        setContext(context);
+    static <T extends @Nullable Object> T inContext(Context context, Supplier<T> action) {
+        Context previous = context.apply();
         try {
             return action.get();
         } finally {
-            setContext(previous);
+            previous.restore();
         }
     }
 
-    private static void setContext(@Nullable Map<String, String> context) {
-        if (context == null) {
-            MDC.clear();
-        } else {
-            MDC.setContextMap(context);
+    /**
+     * MDC context map of a thread, and the request it carried, if any (see {@link ThreadEntries}).
+     *
+     * @param mdc     The MDC context map, {@code null} if the thread had none
+     * @param request The entries of the request the thread carried, {@code null} if it carried none
+     */
+    record Context(@Nullable Map<String, String> mdc, @Nullable Map<String, String> request) {
+
+        /**
+         * Captures the context of the current thread.
+         *
+         * @return The context, holding a copy of the context map
+         */
+        static Context capture() {
+            return new Context(MDC.getCopyOfContextMap(), ThreadEntries.get());
         }
+
+        /**
+         * Applies the context map to the current thread. One that carried another request, or none, is given a view
+         * of the entries of this one: it tells whose the context map is, without passing for the thread serving it.
+         *
+         * @return The context the thread had, to {@link #restore()} once done
+         */
+        Context apply() {
+            Context previous = capture();
+            setMdc();
+            if (previous.request != request) {
+                ThreadEntries.set(request == null ? null : unmodifiableMap(request));
+            }
+            return previous;
+        }
+
+        /**
+         * Gives back to the current thread the context captured from it.
+         */
+        void restore() {
+            setMdc();
+            ThreadEntries.set(request);
+        }
+
+        private void setMdc() {
+            if (mdc == null) {
+                MDC.clear();
+            } else {
+                MDC.setContextMap(mdc);
+            }
+        }
+
     }
 
 }

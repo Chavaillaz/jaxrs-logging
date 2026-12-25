@@ -8,9 +8,12 @@ import jakarta.ws.rs.ext.InterceptorContext;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.MDC;
+
+import com.chavaillaz.jakarta.rs.LoggedFeature.Setup;
 
 /**
  * Everything a {@link MethodFilter} remembers about one request while it is being processed.
@@ -27,7 +30,7 @@ import org.slf4j.MDC;
  * A request can start on one thread and complete on another (a {@code @Suspended} response resumed from a
  * worker, a reactive resource method), so the flags are atomic and the mutable fields volatile.
  *
- * @see #attach(ContainerRequestContext, MethodFilter)
+ * @see #attach(ContainerRequestContext, MethodFilter, Setup)
  */
 final class RequestState {
 
@@ -43,6 +46,12 @@ final class RequestState {
     private final MethodFilter filter;
 
     /**
+     * What the feature works with for this request, from its start to its end: another request may get another one
+     * in the meantime, the configuration of the application being looked up again after a failure.
+     */
+    private final Setup setup;
+
+    /**
      * Moment the request started, read back once it completes to report how long it took.
      */
     private final long startTime;
@@ -56,9 +65,16 @@ final class RequestState {
     private final Map<String, String> mdcEntries = new ConcurrentHashMap<>();
 
     /**
+     * What the context map held as this request started, put by what runs before, such as a servlet filter: it
+     * describes the request as well, wherever a thread completing it holds the same.
+     */
+    private final AtomicReference<Map<String, String>> initialContext = new AtomicReference<>(Map.of());
+
+    /**
      * Whether the {@code "Received ..."} line has already been logged for this request: by the request filter
-     * for a request without an entity, by the reader interceptor once the entity is read, and otherwise - for a
-     * resource method that never reads it - by the response filter, which this tells whether the line is due.
+     * for a request whose headers announce no body, by the reader interceptor once the entity is read, and
+     * otherwise - for a resource method that never reads it - by the response filter, which this tells whether the
+     * line is due.
      */
     private final AtomicBoolean requestLogged = new AtomicBoolean();
 
@@ -119,9 +135,11 @@ final class RequestState {
      * Creates the state of a request logged by the given filter, starting its duration measurement.
      *
      * @param filter The filter logging the request
+     * @param setup  What the feature registering the filter works with
      */
-    RequestState(MethodFilter filter) {
+    RequestState(MethodFilter filter, Setup setup) {
         this.filter = filter;
+        this.setup = setup;
         this.startTime = nanoTime();
     }
 
@@ -130,10 +148,11 @@ final class RequestState {
      *
      * @param context The context of the request starting
      * @param filter  The filter logging the request
+     * @param setup   What the feature registering the filter works with
      * @return The state of the request
      */
-    static RequestState attach(ContainerRequestContext context, MethodFilter filter) {
-        RequestState state = new RequestState(filter);
+    static RequestState attach(ContainerRequestContext context, MethodFilter filter, Setup setup) {
+        RequestState state = new RequestState(filter, setup);
         context.setProperty(PROPERTY, state);
         return state;
     }
@@ -181,6 +200,15 @@ final class RequestState {
     }
 
     /**
+     * Gets what the feature works with for this request.
+     *
+     * @return What the feature works with
+     */
+    Setup getSetup() {
+        return setup;
+    }
+
+    /**
      * Gets how long this request has been running, in milliseconds.
      *
      * @return The time elapsed since the request started, in milliseconds
@@ -196,6 +224,24 @@ final class RequestState {
      */
     Map<String, String> getMdcEntries() {
         return mdcEntries;
+    }
+
+    /**
+     * Gets what the context map held as this request started, see {@link #initialContext}.
+     *
+     * @return The entries the thread starting the request held, empty if it held none
+     */
+    Map<String, String> getInitialContext() {
+        return initialContext.get();
+    }
+
+    /**
+     * Sets what the context map held as this request started.
+     *
+     * @param context The entries the thread starting the request holds
+     */
+    void setInitialContext(Map<String, String> context) {
+        initialContext.set(context);
     }
 
     /**

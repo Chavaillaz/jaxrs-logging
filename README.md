@@ -60,6 +60,18 @@ when it is first requested, out of reach of `LoggedFeature`, a JAX-RS dynamic fe
 statically from the class the locator declares it returns: `setStaticSubresourceResolution(true)` on the
 `JAXRSServerFactoryBean`, or `jaxrs.static.subresources` set to `true` for its servlet.
 
+Quarkus REST shows the library nothing of a response streamed from a `Multi` or through a `SseEventSink`: such
+a request is not logged as `Processed ...`, and its identifier is not returned. CXF describes the response of a
+resource method taking a `SseEventSink` before it runs that method, so its request is logged with the status
+`200`, whatever the method answers.
+
+Quarkus REST sends a file by itself, ranges included, as long as no writer interceptor applies to the resource
+method, and `LoggedFeature` needs one to log how writing the response ended. A logged method thus answers a
+range request for a `File` or a `Path` with the whole of it, any request for a Vert.x `AsyncFile` with a `500`,
+and sends a string, a byte array or a buffer of 8 KB or more without its `Content-Length`. Leave the methods
+sending files without an annotation of this library, their class included: one there has all of its methods
+logged.
+
 Micronaut is not supported: its JAX-RS module is no JAX-RS implementation, and neither discovers the providers
 of a library nor runs the writer interceptors completing the requests answered with an entity.
 
@@ -116,6 +128,15 @@ the failure occurred: an error response, to which an `ExceptionMapper` may have 
 response cut short once part of it was sent. A client that left cannot be told from an entity that cannot be
 serialized, which Jackson 2 reports with an `IOException` too: both get the level `responseLevel` gives a `500`.
 
+A response sent part by part - a Jersey `ChunkedOutput`, the events of a resource method taking a
+`SseEventSink` - is logged with its first part, whereas a `StreamingOutput` is covered to its end. The line
+tells so for such a method, which keeps the MDC entries of its request, except the status, the duration and the
+bodies, for whatever it logs from then on:
+
+```
+Processed [method] [URI] with status [status] in [duration]ms, later events not included
+```
+
 What fails once the request is logged does not show: a server-sent event, a part of a Jersey `ChunkedOutput`,
 the range of a file on RESTEasy, or the entity of a `HEAD` request. Nor does a client that left, when the
 runtime does not report it: none does for a response that fits in its buffers, and Quarkus does not always
@@ -136,6 +157,11 @@ leaves whoever picks up the report searching by timestamp, while a caller quotin
 response points straight at the request. A header already set by the application (or by a gateway in front
 of it) is left alone. The [configuration](#configuration) reads and returns it in another header with
 `requestIdHeader`, or stops returning it with `withoutReturnedRequestId()`.
+
+A `Response` the application keeps to answer several requests, in a constant or a cache, returns each of them
+its own identifier. Requests answered at the same moment share its headers, though, and the identifier it held
+last is returned by a copy made of it (`Response.fromResponse`) and by a method that is not logged: build a
+response per request where the callers rely on it.
 
 Additional logging features can be activated by adding `@LoggedBody` (repeatable) to `@Logged`:
 
@@ -180,11 +206,17 @@ A body is captured while its entity is read or written, which a resource method 
 method read it to its end or closed it, and at the latest once the request is answered, as far as the method
 read it. Like any other body, it is captured up to the `limit`.
 
-A body whose content type is not text-based (for example `application/octet-stream`, `application/pdf` or
-an `image/*`/`multipart/*` type) is logged as a lowercase hexadecimal string instead of being decoded as
-text, to avoid filling logs with replacement characters for binary payloads such as file uploads. A text
-body is decoded with the charset its content type declares (`text/plain; charset=ISO-8859-1`, for
-example), and as UTF-8 when it declares none.
+Whether a request has a body is decided from its headers, as some runtimes only know once they received it. A
+request announcing none is logged as received at once, any other with its body once read, or without it once
+answered when nothing read it. HTTP/2 also lets a client send a body no header announces: such a request is
+logged as received twice, the second time with that body.
+
+A body whose content type is not text-based (for example `application/octet-stream`, `application/pdf`,
+`image/png` or a `multipart/*` type) is logged as a lowercase hexadecimal string instead of being decoded as
+text, to avoid filling logs with replacement characters for binary payloads such as file uploads - unless it
+has [filters](#body-filters), which could not read it: it is then left out. A text body is decoded with the
+charset its content type declares (`text/plain; charset=ISO-8859-1`, for example), and as UTF-8 when it
+declares none.
 
 Nothing is captured at all when the logger is configured above `INFO`, so an application that turns this
 logging off does not pay for buffering and filtering bodies it will never write.
@@ -301,16 +333,19 @@ Every MDC entry the library creates is removed once the request has been logged.
 on a different thread than the one that started it (a resumed `@Suspended` response, a reactive resource
 method), the removal cannot reach the thread that set them, and a wrapper restoring the context map it saved
 before the request completed puts them back, so the library also sweeps its own leftovers at the start of
-every request - mapped keys included, whose names are only known once the client has sent the request. The
-same goes for a request failing with an exception no `ExceptionMapper` handles, on a runtime answering it
-outside of JAX-RS (see [Compatibility](#compatibility)).
+every request, logged or not, before the runtime matches it to a resource method - mapped keys included,
+whose names are only known once the client has sent the request. The same goes for a request failing with an
+exception no `ExceptionMapper` handles, on a runtime answering it outside of JAX-RS (see
+[Compatibility](#compatibility)), and for one whose resource method still sends events once it is logged. What
+the runtime does not serve still finds them on the thread: a servlet filter running before it, or another
+servlet.
 
 Automatic mapping never copies a credential-carrying header (`Authorization`, `Cookie`, `X-Api-Key`, ...)
 into MDC, as `auto = true` is a blanket "map whatever the client sent" instruction and is otherwise an easy
-way to end up with bearer tokens and session cookies permanently stored in a log aggregator. The exact list
-is in [CredentialNames](src/main/java/com/chavaillaz/jakarta/rs/internal/CredentialNames.java); extend or restrict
-it with `sensitiveParameters` in the [configuration](#configuration). An explicit mapping naming a header
-is a deliberate decision and is left alone.
+way to end up with bearer tokens and session cookies permanently stored in a log aggregator. The names
+recognized are in [CredentialNames](src/main/java/com/chavaillaz/jakarta/rs/internal/CredentialNames.java); extend or
+restrict them with `sensitiveParameters` in the [configuration](#configuration). An explicit mapping naming a
+header is a deliberate decision and is left alone.
 
 ## Credentials in query parameters
 
@@ -331,45 +366,73 @@ request-parameters: access_token=***&topic=news
 The parameters are logged decoded, with `%`, `&` and, in a name, `=` percent-encoded, so no value can pass for
 a parameter of its own: `?q=a%26access_token%3Dforged` is logged as `q=a%26access_token=forged`.
 
+A name is recognized by its letters alone, and by what it ends with: `accessToken`, `access-token` and
+`user[access_token]` are masked as well, and so is `partnerToken`, unlike `tokenType` or the tokens of a paged
+list (`pageToken`, `continuation-token`, ...).
+
 Automatic `QUERY` mapping skips those parameters entirely, the way it does for headers. Names too commonly
-used for ordinary things to mask for everyone (`code`, for instance) are not in the list; add whatever
-your callers actually send with `sensitiveParameters` in the [configuration](#configuration), composing
-with the default list:
+used for ordinary things to mask for everyone (`code`, for instance) are not recognized; add whatever your
+callers actually send with `sensitiveParameters` in the [configuration](#configuration), composing with the
+default names, or let through a harmless one ending like a credential:
+
+```java
+LoggedFeatureConfiguration.builder()
+        .sensitiveParameters((type, name) -> (isCredential(type, name) && !"lockToken".equals(name))
+                || (type == QUERY && "code".equals(name)))
+        .build();
+```
+
+The path of a request is logged too, and the application names its parameters, not its callers: none is masked
+unless you declare it. Its value is then masked wherever the path holds it, in the lines as in `request-uri`:
 
 ```java
 LoggedFeatureConfiguration.builder()
         .sensitiveParameters((type, name) -> isCredential(type, name)
-                || (type == QUERY && "url-signature".equalsIgnoreCase(name)))
+                || (type == PATH && "token".equals(name)))
         .build();
 ```
 
+```
+Processed POST /reset/*** with status 200 in 12ms
+```
+
+A value of up to three characters is only masked where it stands alone (`/patients/***/visits/11`), and a path
+is masked as a whole (`/***`) when it does not hold the value as it is, or exceeds 2048 characters. A matrix
+parameter (`/articles;jsessionid=...`) is masked when a query or a path parameter of its name would be, so the
+well-known credential names are by default.
+
 The same goes for the calls logged by [LoggedClientFeature](#client-calls), which log the URI of each call whole:
-the value of the same query parameters is masked, and so is the user information a URI may embed, which is
-either a credential or the name going with one:
+the value of the same query and matrix parameters is masked, and so is the user information a URI may embed,
+which is either a credential or the name going with one:
 
 ```
 Calling GET https://***@service.company.com/article?topic=news&access_token=***
 ```
 
-The builder of the client feature takes a `sensitiveParameters` predicate as well, asked about the query
-parameters of each call: give it the one of your server configuration, or one of its own for the services your
-application calls, such as the key a partner API expects in its query string.
+The builder of the client feature takes a `sensitiveParameters` predicate as well, asked about the query and
+matrix parameters of each call: give it the one of your server configuration, or one of its own for the
+services your application calls, such as the key a partner API expects in its query string. The other parameters
+of a path are logged as they are: a call holds its URI, not the template it was made from.
 
 ## Body filters
 
 A body filter rewrites a captured body before it is logged, which is how a value that must never reach the
 logs is kept out of them. Three ready-made ones cover the usual cases:
 
-| Filter                                                                                               | Masks                                                                 |
-|------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------|
-| [JsonMaskingBodyFilter](src/main/java/com/chavaillaz/jakarta/rs/filter/JsonMaskingBodyFilter.java)   | The value of the named JSON properties, at any depth                  |
-| [FormMaskingBodyFilter](src/main/java/com/chavaillaz/jakarta/rs/filter/FormMaskingBodyFilter.java)   | The value of the named `application/x-www-form-urlencoded` parameters |
-| [RegexMaskingBodyFilter](src/main/java/com/chavaillaz/jakarta/rs/filter/RegexMaskingBodyFilter.java) | Whatever a given regular expression captures, for any other format    |
+| Filter                                                                                               | Masks                                                                                    |
+|------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------|
+| [JsonMaskingBodyFilter](src/main/java/com/chavaillaz/jakarta/rs/filter/JsonMaskingBodyFilter.java)   | The value of the named JSON properties, at any depth, unless it is an object or an array |
+| [FormMaskingBodyFilter](src/main/java/com/chavaillaz/jakarta/rs/filter/FormMaskingBodyFilter.java)   | The value of the named `application/x-www-form-urlencoded` parameters                    |
+| [RegexMaskingBodyFilter](src/main/java/com/chavaillaz/jakarta/rs/filter/RegexMaskingBodyFilter.java) | Whatever a given regular expression captures, for any other format                       |
 
 ```
 {"user":"jane","password":"hunter2"}   ->  {"user":"jane","password":"***"}
 grant_type=password&password=hunter2   ->  grant_type=password&password=***
 ```
+
+Names are matched as the body writes them, case included: masking `password` leaves `Password` and
+`new_password` as they are. The same goes for a `password` holding a JSON object or array: name the properties
+inside the object, and mask the values of an array with a filter of your own.
 
 `@LoggedBody(filters = ...)` takes classes, which must be instantiable without arguments, so configuring
 one for a resource means declaring a subclass that fixes its arguments:
@@ -401,6 +464,13 @@ Filters run in the order they are declared, so one masking a value and another t
 predictably. They work on the captured text rather than on a parsed document on purpose: a body reaching a
 filter may have been cut by `limit`, or be malformed - which is exactly when the logs matter most - and a
 parser would reject both.
+
+A filter reads text, and would find nothing to mask in the hexadecimal a body of any other content type is
+logged as, although anybody decodes it back to that body. Such a body is therefore dropped when it has filters,
+and logged as `[body dropped: its filters cannot read application/pdf, 5310 bytes]`. So is a body nothing says
+the content type of: have the client send its `Content-Type`, and declare what the resource method `@Produces`,
+for the filters to apply. A body in UTF-16 needs its charset there as well (`application/json; charset=UTF-16`):
+it is read as UTF-8 otherwise, and dropped for the null characters this finds in it.
 
 A filter of your own only has to implement `filter(StringBuilder)`, which is given a copy of the body. If it
 has nothing to change in most bodies, also override `apply(CharSequence)` to return the body it is given as
@@ -459,9 +529,8 @@ naming the same parameter at a more specific site (see [MDC Mappings](#mdc-mappi
 
 `LoggedFeature` reads these annotations once per resource method, as the application is deployed, so none of
 the reflection above happens on a request, and a resource method carrying none of them gets no filter of the
-library but the one removing what a request logged earlier may have left on the thread serving it. An
-annotation that cannot be read - a `filters` class missing at runtime, say - is reported as the application
-starts, and the method logs no body rather than one whose redaction cannot be guaranteed.
+library. An annotation that cannot be read - a `filters` class missing at runtime, say - is reported as the
+application starts, and the method logs no body rather than one whose redaction cannot be guaranteed.
 
 ## Client calls
 
@@ -584,6 +653,13 @@ still logs its own `Processed ...` line with the entries it put for the request,
 while completing it - by a response filter or a message body writer of the application, for instance - lands
 with no request identifier, no URI and no method.
 
+The `Processed ...` line also holds what the application put in MDC on that thread, unless the thread still
+holds the entries of another logged request: the one resuming the response or, on Apache CXF, which goes on with
+the response on any thread of the server, one suspended there earlier. What the application put is set aside
+then, except what the request itself started with, such as the entries of a servlet filter. As answering a
+request removes its entries, a method resuming its own response as well has to resume the one of the other
+request first.
+
 Wrapping the response covers the completion however the application got there - a pool, a
 `CompletableFuture` chain, a callback from a client library - and covers the timeout handler too, which the
 container would otherwise invoke with the unwrapped response on a timer thread:
@@ -595,6 +671,12 @@ public void get(@Suspended AsyncResponse response) {
     pool.execute(() -> propagating.resume(load()));
 }
 ```
+
+On Quarkus REST, resume the response itself rather than a wrapped one, from a pool the application creates and
+outside any task propagating MDC. Quarkus goes on with the response on a thread of its own. When the method
+serving another request resumes it, or a task of the executor Quarkus provides, that thread shares the MDC of
+that other request, so the lines of either may carry entries of the other. When MDC is propagated, a thread
+created at that moment starts with a copy of it, which the lines of later requests may then carry.
 
 ## Configuration
 
@@ -640,8 +722,10 @@ public class LoggingConfiguration implements ContextResolver<LoggedFeatureConfig
 ```
 
 `getContext` is given the class of the feature asking, and the default configuration applies when it returns
-`null`, as without such a resolver. An application registering its providers explicitly can pass the
-configuration to `new LoggedFeature(configuration)` instead.
+`null`, as without such a resolver. When it fails, it is asked again, every ten seconds at most, each failure
+being logged as an error: until it succeeds, the default configuration applies with the value of every parameter
+masked, as nothing tells which ones your application keeps out of its logs. An application registering its
+providers explicitly can pass the configuration to `new LoggedFeature(configuration)` instead.
 
 The entries of `mdcEntries` are given the request and its resource method, so an annotation of your own can
 drive them. An example is available with [UserLogged](src/test/java/com/chavaillaz/jakarta/rs/UserLogged.java)

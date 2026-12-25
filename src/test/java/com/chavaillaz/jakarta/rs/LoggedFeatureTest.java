@@ -28,8 +28,11 @@ import static jakarta.ws.rs.core.MediaType.WILDCARD_TYPE;
 import static java.lang.Integer.parseInt;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.Executors.newSingleThreadExecutor;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.apache.commons.lang3.SerializationUtils.roundtrip;
 import static org.apache.commons.lang3.StringUtils.LF;
+import static org.apache.commons.lang3.StringUtils.substringAfter;
+import static org.apache.commons.lang3.StringUtils.substringBefore;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -49,6 +52,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -57,7 +61,6 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.ContainerRequestContext;
-import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.FeatureContext;
 import jakarta.ws.rs.core.MediaType;
@@ -68,6 +71,7 @@ import jakarta.ws.rs.ext.ReaderInterceptor;
 import jakarta.ws.rs.ext.ReaderInterceptorContext;
 import jakarta.ws.rs.ext.WriterInterceptor;
 import jakarta.ws.rs.ext.WriterInterceptorContext;
+import jakarta.ws.rs.sse.SseEventSink;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -82,10 +86,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
@@ -214,9 +221,9 @@ class LoggedFeatureTest extends AbstractFilterTest {
      * @param method The name of the resource method
      * @throws Exception if the class declares no such method
      */
-    void setupTest(Class<?> type, String method) throws Exception {
+    void setupTest(Class<?> type, String method, Class<?>... parameterTypes) throws Exception {
         doReturn(type).when(resourceInfo).getResourceClass();
-        Method resourceMethod = type.getDeclaredMethod(method);
+        Method resourceMethod = type.getDeclaredMethod(method, parameterTypes);
         doReturn(resourceMethod).when(resourceInfo).getResourceMethod();
         loggingFilter = feature.filterFor(resourceInfo);
     }
@@ -599,12 +606,72 @@ class LoggedFeatureTest extends AbstractFilterTest {
         assertEquals(List.of("Received POST /service" + LF + INPUT), getReceivedMessages());
     }
 
+    @ParameterizedTest(name = "{0} {1}, body expected: {2}")
+    @CsvSource({
+            "POST, Content-Length: 5, true",
+            "POST, Content-Type: text/plain | Content-Length: 5, true",
+            "POST, Content-Type: text/plain | Content-Length: 3000000000, true",
+            "POST, Content-Length: 0, false",
+            "POST, Content-Type: text/plain | Content-Length: 0, false",
+            "POST, Transfer-Encoding: chunked, true",
+            "POST, Content-Type: text/plain | Transfer-Encoding: chunked, true",
+            "POST, Content-Type: text/plain, true",
+            "POST, Accept: text/plain, false",
+            "GET, Content-Length: 5, true",
+            "GET, Transfer-Encoding: chunked, true",
+            "GET, Content-Type: text/plain, false",
+            "GET, Upgrade: h2c, false",
+            "DELETE, Content-Type: text/plain | Content-Length: 5, true",
+            "DELETE, Content-Type: text/plain, false",
+            "HEAD, Content-Type: text/plain, false",
+            "OPTIONS, Content-Type: text/plain, false"
+    })
+    @DisplayName("Check a request is logged at once when its headers announce no body, without asking for that body")
+    void checkBodyExpectedFromHeaders(String method, String headers, boolean expected) throws Exception {
+        setupTest(AnnotatedResource.class, "bodyAsLog");
+
+        // Given: a runtime which can only tell once the body is there
+        MockHttpRequest request = MockHttpRequest.create(method, "example.company.com/service");
+        for (String header : headers.split(" \\| ")) {
+            request.header(substringBefore(header, ": "), substringAfter(header, ": "));
+        }
+        PreMatchContainerRequestContext requestContext = spy(new PreMatchContainerRequestContext(request));
+
+        // When
+        loggingFilter.filter(requestContext);
+
+        // Then
+        verify(requestContext, never()).hasEntity();
+        assertEquals(expected ? List.of() : List.of("Received " + method + " /service"), getReceivedMessages());
+    }
+
+    @Test
+    @DisplayName("Check a request whose body turns out to be empty is logged as soon as it is read")
+    void checkRequestLoggedOnceBodyReadEmpty() throws Exception {
+        setupTest(AnnotatedResource.class, "bodyAsLog");
+
+        // Given: a client announcing a body it does not send, as a proxy forwarding none in chunks does
+        MockHttpRequest request = MockHttpRequest.create("POST", "example.company.com/service");
+        request.header("Transfer-Encoding", "chunked").contentType(TEXT_PLAIN_TYPE);
+        PreMatchContainerRequestContext requestContext = new PreMatchContainerRequestContext(request);
+        loggingFilter.filter(requestContext);
+        assertEquals(List.of(), getReceivedMessages());
+
+        // When
+        loggingFilter.aroundReadFrom(readerContext(requestContext, InputStream.nullInputStream(), InputStream::readAllBytes));
+
+        // Then: before the resource method runs, and not once more when it is answered
+        assertEquals(List.of("Received POST /service"), getReceivedMessages());
+        loggingFilter.filter(requestContext, getEmptyResponseContext(requestContext));
+        assertEquals(List.of("Received POST /service"), getReceivedMessages());
+    }
+
     @Test
     @DisplayName("Check a body read after the request was logged without one is still logged")
     void checkBodyLoggedAfterRequestLoggedWithoutOne() throws Exception {
-        // Whether a request has a body is decided before it is read, by some containers from its
-        // Content-Type header alone: a body sent without one is announced as absent at once, then read by
-        // the resource method after all, and that body is precisely what the first line lacked
+        // Whether a request has a body is decided from its headers, before it is read: HTTP/2 lets a client
+        // send one no header announces, which the resource method reads after all, and that body is precisely
+        // what the first line lacked
         setupTest(AnnotatedResource.class, "bodyAsLog");
 
         // Given
@@ -984,6 +1051,53 @@ class LoggedFeatureTest extends AbstractFilterTest {
     }
 
     @Test
+    @DisplayName("Check a method sending events goes on with the entries of its request when its first event fails to be written")
+    void checkEntriesKeptOnceFirstEventFailed() throws Exception {
+        setupTest(AnnotatedResource.class, "sendEvents", SseEventSink.class);
+
+        // Given
+        PreMatchContainerRequestContext requestContext = getRequestContext();
+        loggingFilter.filter(requestContext);
+        String requestId = getMdc(REQUEST_ID);
+        loggingFilter.filter(requestContext, getResponseContext(requestContext));
+        WriterInterceptorContext failingEvent = writerContext(requestContext, output -> {
+            throw new IOException("Broken pipe");
+        });
+        WriterInterceptorContext laterEvent = writerContext(requestContext, output -> output.write(OUTPUT.getBytes(UTF_8)));
+
+        // When: the method sends another one all the same
+        assertThrows(IOException.class, () -> loggingFilter.aroundWriteTo(failingEvent));
+        loggingFilter.aroundWriteTo(laterEvent);
+
+        // Then
+        assertEquals(List.of("Processed POST /service with status 500, writing the response failed: java.io.IOException: Broken pipe"),
+                getProcessedMessages());
+        assertNotNull(requestId);
+        assertEquals(requestId, getMdc(REQUEST_ID));
+        assertNull(getMdc(RESPONSE_STATUS));
+        assertNull(getMdc(DURATION));
+    }
+
+    @Test
+    @DisplayName("Check a method sending events has the entries of its request even when it only runs once the response is described")
+    void checkEntriesKeptWhenResponseDescribedFirst() throws Exception {
+        setupTest(AnnotatedResource.class, "sendEvents", SseEventSink.class);
+
+        // Given
+        PreMatchContainerRequestContext requestContext = getRequestContext();
+        loggingFilter.filter(requestContext);
+
+        // When: the response filters run before the method, as they do on Apache CXF
+        loggingFilter.filter(requestContext, getEmptyResponseContext(requestContext, 200));
+
+        // Then
+        assertEquals(List.of("Processed POST /service with status 200, later events not included"), getProcessedMessages());
+        assertEquals("/service", getMdc(REQUEST_URI));
+        assertNull(getMdc(RESPONSE_STATUS));
+        assertNull(getMdc(DURATION));
+    }
+
+    @Test
     @DisplayName("Check a response failing to be written on another thread is logged as failed, leaving nothing on that thread")
     void checkWriteFailureOnAnotherThreadLogged() throws Exception {
         setupTest(AnnotatedResource.class, "noBodyLogging");
@@ -1254,17 +1368,184 @@ class LoggedFeatureTest extends AbstractFilterTest {
     }
 
     @Test
-    @DisplayName("Check a feature uses the default configuration when the application declares none, or fails to")
+    @DisplayName("Check a feature uses the default configuration when the application declares none")
     void checkDefaultConfigurationWhenNoneDeclared() {
-        ContextResolver<LoggedFeatureConfiguration> failing = type -> {
-            throw new IllegalStateException("Configuration not loaded yet");
-        };
-
         assertSame(LoggedFeatureConfiguration.defaults(), new LoggedFeature().getSetup(null).configuration());
         assertSame(LoggedFeatureConfiguration.defaults(), featureDeclaring(null).getSetup(null).configuration());
         assertSame(LoggedFeatureConfiguration.defaults(), featureDeclaring(type -> null).getSetup(null).configuration());
-        assertSame(LoggedFeatureConfiguration.defaults(), featureDeclaring(failing).getSetup(null).configuration());
-        assertNotNull(listAppender.findFirstMessage("Unable to look up the configuration of the application"));
+    }
+
+    /**
+     * Logs a request for {@code /service?code=abc&page=2} from its start to its end.
+     *
+     * @param filter The filter logging it
+     * @return The parameters of the request, as its last line shows them
+     */
+    String logRequestWithParameters(MethodFilter filter) throws Exception {
+        PreMatchContainerRequestContext requestContext = new PreMatchContainerRequestContext(
+                MockHttpRequest.get("/service?code=abc&page=2"));
+        filter.filter(requestContext);
+        filter.filter(requestContext, getEmptyResponseContext(requestContext));
+        return listAppender.getMessages().getLast().getContextData().getValue("request-parameters");
+    }
+
+    /**
+     * Counts the failed look-ups of the configuration reported so far.
+     *
+     * @return The number of lines reporting one
+     */
+    long countFailedLookUps() {
+        return listAppender.getMessages().stream()
+                .filter(event -> event.getMessage().getFormattedMessage().startsWith("Unable to look up the configuration"))
+                .count();
+    }
+
+    @Test
+    @DisplayName("Check a configuration that could not be looked up is looked up again, every parameter being masked until then")
+    void checkFailedLookUpMadeAgain() throws Exception {
+        setupTest(AnnotatedResource.class, "noBodyLogging");
+
+        // Given: an application that is not ready when its first request is logged
+        LateResolver resolver = new LateResolver();
+        AtomicLong now = new AtomicLong(-1);
+        LoggedFeature declaring = featureDeclaring(resolver);
+        declaring.clock = now::get;
+        MethodFilter declaredFilter = declaring.filterFor(resourceInfo);
+
+        // When, then: which parameters it keeps out of its logs is not known
+        assertEquals("code=***&page=***", logRequestWithParameters(declaredFilter));
+
+        // When, then: ready, but not asked again so soon
+        LoggedFeatureConfiguration declared = LoggedFeatureConfiguration.builder()
+                .sensitiveParameters((type, name) -> "code".equals(name))
+                .build();
+        resolver.answer = () -> declared;
+        now.addAndGet(SECONDS.toNanos(10) - 1);
+        assertEquals("code=***&page=***", logRequestWithParameters(declaredFilter));
+        assertEquals(1, resolver.asked.get());
+
+        // When, then: asked again, and for the last time
+        now.incrementAndGet();
+        assertEquals("code=***&page=2", logRequestWithParameters(declaredFilter));
+        now.addAndGet(SECONDS.toNanos(10));
+        assertEquals("code=***&page=2", logRequestWithParameters(declaredFilter));
+        assertEquals(2, resolver.asked.get());
+        assertEquals(1, countFailedLookUps());
+    }
+
+    @Test
+    @DisplayName("Check a look-up failing for a class missing at run time does not fail the request")
+    void checkLookUpMissingClass() throws Exception {
+        setupTest(AnnotatedResource.class, "noBodyLogging");
+
+        LoggedFeature declaring = featureDeclaring(type -> {
+            throw new NoClassDefFoundError("com/company/Settings");
+        });
+
+        assertEquals("code=***&page=***", logRequestWithParameters(declaring.filterFor(resourceInfo)));
+        assertEquals(1, countFailedLookUps());
+    }
+
+    @Test
+    @DisplayName("Check a look-up that keeps failing is neither made nor reported for every request")
+    void checkFailingLookUpPaused() throws Exception {
+        setupTest(AnnotatedResource.class, "noBodyLogging");
+
+        // Given
+        LateResolver resolver = new LateResolver();
+        AtomicLong now = new AtomicLong();
+        LoggedFeature declaring = featureDeclaring(resolver);
+        declaring.clock = now::get;
+        MethodFilter declaredFilter = declaring.filterFor(resourceInfo);
+
+        for (int lookUps = 1; lookUps <= 3; lookUps++) {
+            // When
+            for (int request = 0; request < 20; request++) {
+                assertEquals("code=***&page=***", logRequestWithParameters(declaredFilter));
+            }
+
+            // Then
+            assertEquals(lookUps, resolver.asked.get());
+            assertEquals(lookUps, countFailedLookUps());
+            now.addAndGet(SECONDS.toNanos(10));
+        }
+    }
+
+    @Test
+    @DisplayName("Check a request is logged with one configuration, whatever is looked up while it is processed")
+    void checkRequestKeepsItsConfiguration() throws Exception {
+        setupTest(AnnotatedResource.class, "noBodyLogging");
+
+        // Given: a request started before the configuration could be looked up
+        LateResolver resolver = new LateResolver();
+        AtomicLong now = new AtomicLong();
+        LoggedFeature declaring = featureDeclaring(resolver);
+        declaring.clock = now::get;
+        MethodFilter declaredFilter = declaring.filterFor(resourceInfo);
+        PreMatchContainerRequestContext requestContext = getRequestContext();
+        declaredFilter.filter(requestContext);
+
+        // When: it is for another request in the meantime
+        LoggedFeatureConfiguration declared = LoggedFeatureConfiguration.builder()
+                .fieldName(DURATION, "took")
+                .responseLevel(status -> Level.WARN)
+                .build();
+        resolver.answer = () -> declared;
+        now.addAndGet(SECONDS.toNanos(10));
+        logRequestWithParameters(declaredFilter);
+        declaredFilter.filter(requestContext, getEmptyResponseContext(requestContext));
+
+        // Then
+        List<LogEvent> processed = listAppender.getMessages().stream()
+                .filter(event -> event.getMessage().getFormattedMessage().startsWith("Processed"))
+                .toList();
+        assertEquals(List.of("WARN", "INFO"), processed.stream().map(event -> event.getLevel().name()).toList());
+        assertTrue(processed.getFirst().getContextData().containsKey("took"));
+        assertTrue(processed.getLast().getContextData().containsKey("duration"));
+        assertFalse(processed.getLast().getContextData().containsKey("took"));
+        assertNull(MDC.get("duration"));
+    }
+
+    @Test
+    @DisplayName("Check look-ups made at once are reported once when they fail, and the one that succeeds is kept")
+    void checkLookUpsMadeAtOnce() throws Exception {
+        // Given: three requests waiting for each other, the last to be answered being given the configuration
+        LoggedFeatureConfiguration declared = LoggedFeatureConfiguration.builder().build();
+        CyclicBarrier together = new CyclicBarrier(3);
+        AtomicInteger asked = new AtomicInteger();
+        LoggedFeature declaring = featureDeclaring(type -> {
+            int request = asked.incrementAndGet();
+            awaitAll(together);
+            if (request < 3) {
+                throw new IllegalStateException("Configuration not loaded yet");
+            }
+            return declared;
+        });
+
+        // When
+        List<Thread> requests = Stream.generate(() -> new Thread(() -> declaring.getSetup(null))).limit(3).toList();
+        requests.forEach(Thread::start);
+        for (Thread request : requests) {
+            request.join();
+        }
+
+        // Then
+        assertSame(declared, declaring.getSetup(null).configuration());
+        assertEquals(3, asked.get());
+        assertEquals(1, countFailedLookUps());
+    }
+
+    /**
+     * Waits for the other threads to reach the given barrier.
+     *
+     * @param barrier The barrier to wait at
+     */
+    static void awaitAll(CyclicBarrier barrier) {
+        try {
+            barrier.await(10, SECONDS);
+        } catch (Exception e) {
+            throw new AssertionError("The other threads are missing", e);
+        }
     }
 
     @Test
@@ -1399,16 +1680,40 @@ class LoggedFeatureTest extends AbstractFilterTest {
         // Given
         MethodFilter configuredFilter = filterWith(LoggedFeatureConfiguration.builder()
                 .sensitiveParameters((type, name) -> isCredential(type, name)
-                        || (type == QUERY && "url-signature".equals(name)))
+                        || (type == QUERY && "code".equals(name)))
                 .build());
         PreMatchContainerRequestContext requestContext = new PreMatchContainerRequestContext(
-                MockHttpRequest.create("GET", "example.company.com/service?url-signature=secret&access_token=token"));
+                MockHttpRequest.create("GET", "example.company.com/service?code=secret&access_token=token"));
 
         // When
         configuredFilter.filter(requestContext);
 
         // Then: both the one configured and the default ones
-        assertEquals("access_token=***&url-signature=***", getMdc(REQUEST_PARAMETERS));
+        assertEquals("access_token=***&code=***", getMdc(REQUEST_PARAMETERS));
+    }
+
+    @Test
+    @DisplayName("Check a parameter is masked when the configuration fails to tell whether it is sensitive")
+    void checkFailingSensitiveParameters() throws Exception {
+        setupTest(AnnotatedResource.class, "noBodyLogging");
+
+        // Given
+        MethodFilter configuredFilter = filterWith(LoggedFeatureConfiguration.builder()
+                .sensitiveParameters((type, name) -> {
+                    throw new IllegalStateException("Unexpected " + name);
+                })
+                .build());
+        PreMatchContainerRequestContext requestContext = new PreMatchContainerRequestContext(
+                MockHttpRequest.create("GET", "/service;v=1?topic=news"));
+
+        // When
+        configuredFilter.filter(requestContext);
+
+        // Then: reported, the rest of the request being described all the same
+        assertEquals("/service;v=***", getMdc(REQUEST_URI));
+        assertEquals("topic=***", getMdc(REQUEST_PARAMETERS));
+        assertEquals("GET", getMdc(REQUEST_METHOD));
+        assertNotNull(listAppender.findFirstMessage("Unable to tell whether a parameter is sensitive"));
     }
 
     @Test
@@ -1918,6 +2223,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
 
         // When: the suspended request completes within the enclosing one, then the enclosing one completes
         loggingFilter.filter(suspended, getEmptyResponseContext(suspended));
+        assertNull(listAppender.findFirstMessage("Processed").getContextData().getValue("header-User-Agent"));
         assertEquals("JUnit", MDC.get("header-User-Agent"));
         loggingFilter.filter(enclosing, getEmptyResponseContext(enclosing));
 
@@ -2043,7 +2349,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
     }
 
     @Test
-    @DisplayName("Check a resource method carrying no annotation of this library gets the filter sweeping leftovers alone")
+    @DisplayName("Check a resource method carrying no annotation of this library gets no filter")
     void checkMethodNotLoggedConfigured() throws Exception {
         // Given
         setupTest(PlainResource.class, "plain");
@@ -2052,10 +2358,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
         Map<Object, Integer> registered = configure(feature);
 
         // Then
-        assertEquals(1, registered.size());
-        Object sweeper = registered.keySet().iterator().next();
-        assertInstanceOf(ContainerRequestFilter.class, sweeper);
-        assertFalse(sweeper instanceof MethodFilter);
+        assertTrue(registered.isEmpty(), () -> "Registered: " + registered);
     }
 
     @Test
@@ -2068,23 +2371,20 @@ class LoggedFeatureTest extends AbstractFilterTest {
         Map<Object, Integer> registered = assertDoesNotThrow(() -> configure(feature));
 
         // Then: never failing the deployment
-        assertEquals(1, registered.size());
-        assertFalse(registered.keySet().iterator().next() instanceof MethodFilter);
+        assertTrue(registered.isEmpty(), () -> "Registered: " + registered);
         assertNotNull(listAppender.findFirstMessage("Unable to configure the logging of a resource method"));
     }
 
     @Test
-    @DisplayName("Check a request no feature logs starts without what a request logged before left on the thread")
-    void checkLeftoversSweptForRequestNotLogged() throws Exception {
+    @DisplayName("Check a request starts without what a request logged before left on the thread")
+    void checkLeftoversSweptAsRequestStarts() throws Exception {
         // Given: a request logged that never completes on this thread, as one failing with an exception no
         // mapper handles does when the runtime answers it outside of JAX-RS
         setupTest(AnnotatedResource.class, "noBodyLogging");
         loggingFilter.filter(getRequestContext());
-        setupTest(PlainResource.class, "plain");
-        ContainerRequestFilter sweeper = (ContainerRequestFilter) configure(feature).keySet().iterator().next();
 
         // When
-        sweeper.filter(getRequestContext());
+        feature.filter(getRequestContext());
 
         // Then
         assertNull(getMdc(REQUEST_ID));
@@ -2092,22 +2392,34 @@ class LoggedFeatureTest extends AbstractFilterTest {
     }
 
     @Test
-    @DisplayName("Check a request another feature logs keeps its entries whatever the filter sweeping leftovers")
-    void checkLeftoversNotSweptForRequestLoggedElsewhere() throws Exception {
-        // Given: a request a feature logs, whose resource method another feature does not
+    @DisplayName("Check a request started already keeps its entries when the feature sweeps the thread")
+    void checkEntriesOfStartedRequestNotSwept() throws Exception {
+        // Given
         setupTest(AnnotatedResource.class, "noBodyLogging");
         PreMatchContainerRequestContext requestContext = getRequestContext();
         loggingFilter.filter(requestContext);
         String requestId = getMdc(REQUEST_ID);
-        setupTest(PlainResource.class, "plain");
-        ContainerRequestFilter sweeper = (ContainerRequestFilter) configure(new LoggedFeature()).keySet().iterator().next();
 
-        // When: the filter of the other feature runs once the request started
-        sweeper.filter(requestContext);
+        // When: the feature runs once the request is matched, as a subclass without its annotations does
+        feature.filter(requestContext);
 
         // Then
         assertNotNull(requestId);
         assertEquals(requestId, getMdc(REQUEST_ID));
+    }
+
+    @Test
+    @DisplayName("Check a request is served even when the thread cannot be swept")
+    void checkSweepFailureReported() {
+        // Given: a request whose properties cannot be read
+        ContainerRequestContext requestContext = mock(ContainerRequestContext.class);
+        doThrow(new IllegalStateException("Recycled")).when(requestContext).getProperty(any());
+
+        // When
+        assertDoesNotThrow(() -> feature.filter(requestContext));
+
+        // Then
+        assertNotNull(listAppender.findFirstMessage("Unable to sweep the entries a request left in MDC"));
     }
 
     @Test
@@ -2330,6 +2642,9 @@ class LoggedFeatureTest extends AbstractFilterTest {
         @LoggedBody(LogType.LOG)
         void bodyAsLog();
 
+        @Logged
+        void sendEvents(SseEventSink sink);
+
         @LoggedBody(value = LogType.MDC, directions = REQUEST)
         @LoggedBody(value = LogType.LOG, directions = RESPONSE)
         void bodyAsMix();
@@ -2496,6 +2811,24 @@ class LoggedFeatureTest extends AbstractFilterTest {
     interface PlainResource {
 
         void plain();
+
+    }
+
+    /**
+     * Resolver of an application that may not be ready to give its configuration, counting how often it is asked.
+     */
+    static final class LateResolver implements ContextResolver<LoggedFeatureConfiguration> {
+
+        final AtomicInteger asked = new AtomicInteger();
+        Supplier<LoggedFeatureConfiguration> answer = () -> {
+            throw new IllegalStateException("Configuration not loaded yet");
+        };
+
+        @Override
+        public LoggedFeatureConfiguration getContext(Class<?> type) {
+            asked.incrementAndGet();
+            return answer.get();
+        }
 
     }
 

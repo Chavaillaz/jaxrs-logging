@@ -1,12 +1,16 @@
 package com.chavaillaz.jakarta.rs;
 
 import static com.chavaillaz.jakarta.rs.LoggedFeature.REQUEST_ID_HEADER;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
 
 import org.apache.logging.log4j.core.LogEvent;
 import org.junit.jupiter.api.DisplayName;
@@ -47,7 +51,7 @@ class ExchangeLoggerTest extends AbstractFilterTest {
     @CsvSource({"200, INFO", "404, WARN", "503, ERROR", "0, INFO"})
     @DisplayName("Check an answered request is logged at the level its status is given by default")
     void checkProcessedLevel(int status, String expectedLevel) {
-        defaultLogger.processed("GET", "/articles", status, 12, null, "");
+        defaultLogger.processed("GET", "/articles", status, 12, false, null, "");
 
         assertEquals("Processed GET /articles with status " + status + " in 12ms", lastMessage());
         assertEquals(expectedLevel, lastEvent().getLevel().name());
@@ -60,7 +64,7 @@ class ExchangeLoggerTest extends AbstractFilterTest {
                 .responseLevel(status -> status == 404 ? Level.INFO : Level.ERROR)
                 .build());
 
-        logger.processed("GET", "/articles/42", 404, 3, null, "{\"error\": \"Not found\"}");
+        logger.processed("GET", "/articles/42", 404, 3, false, null, "{\"error\": \"Not found\"}");
 
         assertEquals("Processed GET /articles/42 with status 404 in 3ms\n{\"error\": \"Not found\"}", lastMessage());
         assertEquals("INFO", lastEvent().getLevel().name());
@@ -77,7 +81,7 @@ class ExchangeLoggerTest extends AbstractFilterTest {
                 .build());
 
         // When
-        logger.processed("GET", "/articles", 503, 7, null, "");
+        logger.processed("GET", "/articles", 503, 7, false, null, "");
 
         // Then: the failure is reported, and the line logged all the same
         LogEvent processed = listAppender.findFirstMessage("Processed");
@@ -90,7 +94,7 @@ class ExchangeLoggerTest extends AbstractFilterTest {
     @Test
     @DisplayName("Check an answered request is logged with what writing its response failed with, before its body")
     void checkProcessedFailure() {
-        defaultLogger.processed("GET", "/articles", 500, 12, "java.io.IOException: Broken pipe", "[{\"title\"");
+        defaultLogger.processed("GET", "/articles", 500, 12, false, "java.io.IOException: Broken pipe", "[{\"title\"");
 
         assertEquals("Processed GET /articles with status 500 in 12ms, writing the response failed: java.io.IOException: Broken pipe\n[{\"title\"", lastMessage());
         assertEquals("ERROR", lastEvent().getLevel().name());
@@ -108,6 +112,37 @@ class ExchangeLoggerTest extends AbstractFilterTest {
         defaultLogger.returnRequestId(alreadySet, "abc-123");
         assertEquals(1, alreadySet.size());
         assertEquals("chosen-by-the-application", alreadySet.getFirst("x-request-id"));
+    }
+
+    @Test
+    @DisplayName("Check the identifier an earlier request left on the response they are both answered with is replaced")
+    void checkRequestIdOfEarlierRequestReplaced() {
+        // Given: headers still being written for the earlier request
+        MultivaluedMap<String, Object> headers = new MultivaluedHashMap<>();
+        defaultLogger.returnRequestId(headers, "first");
+        Iterator<Map.Entry<String, List<Object>>> written = headers.entrySet().iterator();
+
+        // When
+        defaultLogger.returnRequestId(headers, "second");
+
+        // Then
+        assertEquals(List.of("second"), headers.get(REQUEST_ID_HEADER));
+        assertDoesNotThrow(written::next);
+    }
+
+    @Test
+    @DisplayName("Check an identifier the application set over the one an earlier request left is kept")
+    void checkRequestIdSetOverEarlierOneKept() {
+        // Given: headers whose lists of values are changed in place, as those of Jersey are
+        MultivaluedMap<String, Object> headers = new MultivaluedHashMap<>();
+        defaultLogger.returnRequestId(headers, "first");
+        headers.putSingle(REQUEST_ID_HEADER, "chosen-by-the-application");
+
+        // When
+        defaultLogger.returnRequestId(headers, "second");
+
+        // Then
+        assertEquals(List.of("chosen-by-the-application"), headers.get(REQUEST_ID_HEADER));
     }
 
     @Test
