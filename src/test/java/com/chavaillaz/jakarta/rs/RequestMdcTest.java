@@ -130,20 +130,23 @@ class RequestMdcTest {
     @Test
     @DisplayName("Check starting a request keeps what the thread put since the previous one under one of its keys")
     void checkStartKeepsEntriesPutSince() {
-        // Given: a request done on this thread, which mapped a header to a key the application uses too
+        // Given: a request done on this thread, which mapped headers to keys the application uses too
         RequestState previous = request();
         mdc.start(previous);
         mdc.put("tenant", "acme");
+        mdc.put("region", "eu");
         mdc.cleanup(previous);
 
-        // And: the application putting its own under that key for the next request, as a servlet filter does
+        // And: the application putting its own under these keys for the next request, before it is matched
         MDC.put("tenant", "globex");
+        MDC.put("region", "eu");
 
         // When
         mdc.start(request());
 
-        // Then
+        // Then: whether the previous request had put the same or not
         assertEquals("globex", MDC.get("tenant"));
+        assertEquals("eu", MDC.get("region"));
     }
 
     @Test
@@ -152,6 +155,7 @@ class RequestMdcTest {
         // Given: a request completed within a wrapper that saved the context map before, and restores it after
         RequestState previous = request();
         mdc.start(previous);
+        mdc.put(REQUEST_ID, "previous");
         mdc.put("header-X-Tenant", "acme");
         Map<String, String> saved = MDC.getCopyOfContextMap();
         previous.markCompleted();
@@ -162,6 +166,7 @@ class RequestMdcTest {
         mdc.start(request());
 
         // Then
+        assertNull(mdc.get(REQUEST_ID));
         assertNull(MDC.get("header-X-Tenant"));
     }
 

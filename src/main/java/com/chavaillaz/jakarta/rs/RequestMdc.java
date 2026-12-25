@@ -145,14 +145,18 @@ final class RequestMdc {
      * @param state The state of the request starting
      */
     void start(RequestState state) {
-        removeFields();
-        removeLeftovers();
+        // Without a field nothing is left: an entry equal to one of the previous request was put for this one then,
+        // as on Quarkus, where the context map follows the request from one thread to another
+        if (fieldNames.values().stream().anyMatch(key -> MDC.get(key) != null)) {
+            removeFields();
+            removeLeftovers();
+        }
         threadEntries.set(state.getMdcEntries());
     }
 
     /**
-     * Removes from the current thread's context map what the request it carried last left there, as a request
-     * no feature logs starts on it, and releases the thread from that request.
+     * Removes from the current thread's context map what the request it carried last left there, as another one
+     * starts on it, logged or not, and releases the thread from that request.
      * <p>
      * A request leaves its entries on the thread that started it when it completes elsewhere, or when the
      * runtime answers an exception no {@code ExceptionMapper} handles outside of JAX-RS, as Apache CXF does.
