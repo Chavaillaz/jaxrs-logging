@@ -71,6 +71,16 @@ class MaskingBodyFilterTest {
         }
 
         @Test
+        @DisplayName("Check a long value full of escapes is masked without overflowing the stack")
+        void checkLongEscapedValueMasked() {
+            // A certificate or a private key sent as JSON escapes each of its line breaks
+            String key = "MIIB\\n".repeat(100_000);
+            assertEquals("""
+                    {"key":"***","user":"jane"}""", filter(new JsonMaskingBodyFilter("key"), """
+                    {"key":"%s","user":"jane"}""".formatted(key)));
+        }
+
+        @Test
         @DisplayName("Check a value cut short by the body limit is masked too")
         void checkTruncatedValueMasked() {
             // The body a filter receives ends wherever the limit fell, possibly in the middle of a secret,
