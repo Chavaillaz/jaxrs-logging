@@ -65,6 +65,13 @@ a request is not logged as `Processed ...`, and its identifier is not returned. 
 resource method taking a `SseEventSink` before it runs that method, so its request is logged with the status
 `200`, whatever the method answers.
 
+Quarkus REST sends a file by itself, ranges included, as long as no writer interceptor applies to the resource
+method, and `LoggedFeature` needs one to log how writing the response ended. A logged method thus answers a
+range request for a `File` or a `Path` with the whole of it, any request for a Vert.x `AsyncFile` with a `500`,
+and sends a string, a byte array or a buffer of 8 KB or more without its `Content-Length`. Leave the methods
+sending files without an annotation of this library, their class included: one there has all of its methods
+logged.
+
 Micronaut is not supported: its JAX-RS module is no JAX-RS implementation, and neither discovers the providers
 of a library nor runs the writer interceptors completing the requests answered with an entity.
 
