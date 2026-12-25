@@ -361,16 +361,20 @@ application calls, such as the key a partner API expects in its query string.
 A body filter rewrites a captured body before it is logged, which is how a value that must never reach the
 logs is kept out of them. Three ready-made ones cover the usual cases:
 
-| Filter                                                                                               | Masks                                                                 |
-|------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------|
-| [JsonMaskingBodyFilter](src/main/java/com/chavaillaz/jakarta/rs/filter/JsonMaskingBodyFilter.java)   | The value of the named JSON properties, at any depth                  |
-| [FormMaskingBodyFilter](src/main/java/com/chavaillaz/jakarta/rs/filter/FormMaskingBodyFilter.java)   | The value of the named `application/x-www-form-urlencoded` parameters |
-| [RegexMaskingBodyFilter](src/main/java/com/chavaillaz/jakarta/rs/filter/RegexMaskingBodyFilter.java) | Whatever a given regular expression captures, for any other format    |
+| Filter                                                                                               | Masks                                                                                    |
+|------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------|
+| [JsonMaskingBodyFilter](src/main/java/com/chavaillaz/jakarta/rs/filter/JsonMaskingBodyFilter.java)   | The value of the named JSON properties, at any depth, unless it is an object or an array |
+| [FormMaskingBodyFilter](src/main/java/com/chavaillaz/jakarta/rs/filter/FormMaskingBodyFilter.java)   | The value of the named `application/x-www-form-urlencoded` parameters                    |
+| [RegexMaskingBodyFilter](src/main/java/com/chavaillaz/jakarta/rs/filter/RegexMaskingBodyFilter.java) | Whatever a given regular expression captures, for any other format                       |
 
 ```
 {"user":"jane","password":"hunter2"}   ->  {"user":"jane","password":"***"}
 grant_type=password&password=hunter2   ->  grant_type=password&password=***
 ```
+
+Names are matched as the body writes them, case included: masking `password` leaves `Password` and
+`new_password` as they are. The same goes for a `password` holding a JSON object or array: name the properties
+inside the object, and mask the values of an array with a filter of your own.
 
 `@LoggedBody(filters = ...)` takes classes, which must be instantiable without arguments, so configuring
 one for a resource means declaring a subclass that fixes its arguments:
