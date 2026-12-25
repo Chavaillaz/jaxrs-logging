@@ -18,7 +18,8 @@ public enum LoggedField {
     REQUEST_METHOD("request-method"),
 
     /**
-     * Path of the request, relative to the base URI of the application and starting with a slash.
+     * Path of the request, relative to the base URI of the application and starting with a slash, the values of
+     * its sensitive parameters masked.
      */
     REQUEST_URI("request-uri"),
 

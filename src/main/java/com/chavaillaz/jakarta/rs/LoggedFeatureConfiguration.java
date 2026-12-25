@@ -340,14 +340,20 @@ public final class LoggedFeatureConfiguration {
 
         /**
          * Sets which parameters have their value kept out of the logs: an automatic {@link LoggedMapping} skips
-         * them, and {@link LoggedField#REQUEST_PARAMETERS} masks the value of a query parameter, keeping its
-         * name. An explicit mapping naming a parameter is a deliberate decision, left alone.
+         * them, {@link LoggedField#REQUEST_PARAMETERS} masks the value of a query parameter, keeping its name,
+         * and {@link LoggedField#REQUEST_URI} the one of a path parameter, as do the lines showing that path. An
+         * explicit mapping naming a parameter is a deliberate decision, left alone.
+         * <p>
+         * A matrix parameter ({@code ;name=value}) is masked in the path when a query or a path parameter of its
+         * name would be. So is any parameter the predicate fails for.
          * <p>
          * Defaults to {@link #isCredential(MappingType, String)}, to compose with for an application knowing
-         * its own, for example to also mask a query parameter carrying the code of an OAuth flow:
+         * its own, for example to also mask a query parameter carrying the code of an OAuth flow, and the token
+         * a link to reset a password holds in its path:
          * <pre>{@code
          * .sensitiveParameters((type, name) -> isCredential(type, name)
-         *         || (type == QUERY && "code".equals(name)))
+         *         || (type == QUERY && "code".equals(name))
+         *         || (type == PATH && "token".equals(name)))
          * }</pre>
          *
          * @param predicate Whether the value of the parameter of the given type and name must be kept out of the logs

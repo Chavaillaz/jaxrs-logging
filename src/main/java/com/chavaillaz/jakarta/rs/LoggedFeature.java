@@ -19,12 +19,14 @@ import jakarta.ws.rs.ext.Provider;
 import jakarta.ws.rs.ext.Providers;
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiPredicate;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 
+import com.chavaillaz.jakarta.rs.LoggedMapping.MappingType;
 import com.chavaillaz.jakarta.rs.MethodFilter.BodyInterceptor;
 import com.chavaillaz.jakarta.rs.client.LoggedClientFeature;
 import com.chavaillaz.jakarta.rs.internal.BodyCapturer;
@@ -196,9 +198,13 @@ public class LoggedFeature implements DynamicFeature {
          */
         static Setup of(LoggedFeatureConfiguration configuration) {
             RequestMdc mdc = new RequestMdc(configuration.getFieldNames());
+            // Asked about names the callers choose as well: failing for one must not cost the others
+            BiPredicate<MappingType, String> sensitive = (type, name) -> LoggingGuard.safely(log,
+                    "Unable to tell whether a parameter is sensitive, its value is kept out of the logs",
+                    () -> configuration.isSensitive(type, name), true);
             return new Setup(configuration, mdc,
-                    new RequestDescriber(configuration::isSensitive),
-                    new MappingApplier(configuration::isSensitive, mdc::isTaken),
+                    new RequestDescriber(sensitive),
+                    new MappingApplier(sensitive, mdc::isTaken),
                     new BodyCapturer(log, configuration::createBodyCapture),
                     new ExchangeLogger(log, configuration));
         }

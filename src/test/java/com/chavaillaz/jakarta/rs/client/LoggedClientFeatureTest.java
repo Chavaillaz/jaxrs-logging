@@ -2,6 +2,7 @@ package com.chavaillaz.jakarta.rs.client;
 
 import static com.chavaillaz.jakarta.rs.LoggedFeature.REQUEST_ID_HEADER;
 import static com.chavaillaz.jakarta.rs.LoggedFeatureConfiguration.isCredential;
+import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
 import static com.chavaillaz.jakarta.rs.capture.BoundedBodyCapture.FILTERING_FAILURE_MARKER;
 import static com.chavaillaz.jakarta.rs.capture.BoundedBodyCapture.TRUNCATION_MARKER;
 import static com.chavaillaz.jakarta.rs.capture.LoggedBodyCapture.DEFAULT_LIMIT;
@@ -329,6 +330,33 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
         assertEquals("https://partner.company.com/a?Partner-Key=k&access_token=t&topic=news", restricted.loggedUriOf(uri));
     }
 
+    @Test
+    @DisplayName("Check a matrix parameter is masked when a path parameter of its name would be")
+    void checkMatrixParameterMaskedAsPathParameter() {
+        LoggedClientFeature pathOnly = LoggedClientFeature.builder()
+                .sensitiveParameters((type, name) -> type == PATH && "code".equals(name))
+                .build();
+
+        assertEquals("https://partner.company.com/a;code=***/b?code=1",
+                pathOnly.loggedUriOf(URI.create("https://partner.company.com/a;code=x/b?code=1")));
+        assertEquals("https://partner.company.com/a;$top=5;code=***",
+                pathOnly.loggedUriOf(URI.create("https://partner.company.com/a;$top=5;code=x")));
+    }
+
+    @Test
+    @DisplayName("Check a parameter is masked when the configuration fails to tell whether it is sensitive")
+    void checkFailingSensitiveParametersMasked() {
+        LoggedClientFeature failing = LoggedClientFeature.builder()
+                .sensitiveParameters((type, name) -> {
+                    throw new IllegalStateException("Unexpected " + name);
+                })
+                .build();
+
+        assertEquals("https://partner.company.com/a;v=***?topic=***",
+                failing.loggedUriOf(URI.create("https://partner.company.com/a;v=1?topic=news")));
+        assertNotNull(listAppender.findFirstMessage("Unable to tell whether a parameter is sensitive"));
+    }
+
     @ParameterizedTest(name = "{0}")
     @CsvSource(delimiter = '|', value = {
             "https://service.company.com/article                   | https://service.company.com/article",
@@ -341,6 +369,10 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
             "https://jane:hunter2@my_service:8080/a                 | https://***@my_service:8080/a",
             "https://jane:hunter2@my_service/a?access_token=x      | https://***@my_service/a?access_token=***",
             "https://my_service:8080/a?topic=news                  | https://my_service:8080/a?topic=news",
+            "https://service.company.com/a;jsessionid=x;v=1/b      | https://service.company.com/a;jsessionid=***;v=1/b",
+            "https://service.company.com/a;access%5Ftoken=x%2Fy=z  | https://service.company.com/a;access%5Ftoken=***",
+            "https://service.company.com/a;b;token=;c=1/?token=x   | https://service.company.com/a;b;token=;c=1/?token=***",
+            "https://service.company.com/token=x;v=1               | https://service.company.com/token=x;v=1",
             "mailto:jane@company.com?password=x                    | mailto:jane@company.com?password=x"
     })
     @DisplayName("Check a URI is logged as given, but for the credentials it carries")
