@@ -60,6 +60,11 @@ when it is first requested, out of reach of `LoggedFeature`, a JAX-RS dynamic fe
 statically from the class the locator declares it returns: `setStaticSubresourceResolution(true)` on the
 `JAXRSServerFactoryBean`, or `jaxrs.static.subresources` set to `true` for its servlet.
 
+Quarkus REST shows the library nothing of a response streamed from a `Multi` or through a `SseEventSink`: such
+a request is not logged as `Processed ...`, and its identifier is not returned. CXF describes the response of a
+resource method taking a `SseEventSink` before it runs that method, so its request is logged with the status
+`200`, whatever the method answers.
+
 Micronaut is not supported: its JAX-RS module is no JAX-RS implementation, and neither discovers the providers
 of a library nor runs the writer interceptors completing the requests answered with an entity.
 
@@ -115,6 +120,15 @@ A `WebApplicationException` is logged with the status it carries instead. What t
 the failure occurred: an error response, to which an `ExceptionMapper` may have given another status, or a
 response cut short once part of it was sent. A client that left cannot be told from an entity that cannot be
 serialized, which Jackson 2 reports with an `IOException` too: both get the level `responseLevel` gives a `500`.
+
+A response sent part by part - a Jersey `ChunkedOutput`, the events of a resource method taking a
+`SseEventSink` - is logged with its first part, whereas a `StreamingOutput` is covered to its end. The line
+tells so for such a method, which keeps the MDC entries of its request, except the status, the duration and the
+bodies, for whatever it logs from then on:
+
+```
+Processed [method] [URI] with status [status] in [duration]ms, later events not included
+```
 
 What fails once the request is logged does not show: a server-sent event, a part of a Jersey `ChunkedOutput`,
 the range of a file on RESTEasy, or the entity of a `HEAD` request. Nor does a client that left, when the
@@ -305,8 +319,9 @@ before the request completed puts them back, so the library also sweeps its own 
 every request, logged or not, before the runtime matches it to a resource method - mapped keys included,
 whose names are only known once the client has sent the request. The same goes for a request failing with an
 exception no `ExceptionMapper` handles, on a runtime answering it outside of JAX-RS (see
-[Compatibility](#compatibility)). What the runtime does not serve still finds them on the thread: a servlet
-filter running before it, or another servlet.
+[Compatibility](#compatibility)), and for one whose resource method still sends events once it is logged. What
+the runtime does not serve still finds them on the thread: a servlet filter running before it, or another
+servlet.
 
 Automatic mapping never copies a credential-carrying header (`Authorization`, `Cookie`, `X-Api-Key`, ...)
 into MDC, as `auto = true` is a blanket "map whatever the client sent" instruction and is otherwise an easy
