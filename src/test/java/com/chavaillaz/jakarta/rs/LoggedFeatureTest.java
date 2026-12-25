@@ -28,6 +28,7 @@ import static jakarta.ws.rs.core.MediaType.WILDCARD_TYPE;
 import static java.lang.Integer.parseInt;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.Executors.newSingleThreadExecutor;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.apache.commons.lang3.SerializationUtils.roundtrip;
 import static org.apache.commons.lang3.StringUtils.LF;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -82,10 +83,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
@@ -1254,17 +1258,184 @@ class LoggedFeatureTest extends AbstractFilterTest {
     }
 
     @Test
-    @DisplayName("Check a feature uses the default configuration when the application declares none, or fails to")
+    @DisplayName("Check a feature uses the default configuration when the application declares none")
     void checkDefaultConfigurationWhenNoneDeclared() {
-        ContextResolver<LoggedFeatureConfiguration> failing = type -> {
-            throw new IllegalStateException("Configuration not loaded yet");
-        };
-
         assertSame(LoggedFeatureConfiguration.defaults(), new LoggedFeature().getSetup(null).configuration());
         assertSame(LoggedFeatureConfiguration.defaults(), featureDeclaring(null).getSetup(null).configuration());
         assertSame(LoggedFeatureConfiguration.defaults(), featureDeclaring(type -> null).getSetup(null).configuration());
-        assertSame(LoggedFeatureConfiguration.defaults(), featureDeclaring(failing).getSetup(null).configuration());
-        assertNotNull(listAppender.findFirstMessage("Unable to look up the configuration of the application"));
+    }
+
+    /**
+     * Logs a request for {@code /service?code=abc&page=2} from its start to its end.
+     *
+     * @param filter The filter logging it
+     * @return The parameters of the request, as its last line shows them
+     */
+    String logRequestWithParameters(MethodFilter filter) throws Exception {
+        PreMatchContainerRequestContext requestContext = new PreMatchContainerRequestContext(
+                MockHttpRequest.get("/service?code=abc&page=2"));
+        filter.filter(requestContext);
+        filter.filter(requestContext, getEmptyResponseContext(requestContext));
+        return listAppender.getMessages().getLast().getContextData().getValue("request-parameters");
+    }
+
+    /**
+     * Counts the failed look-ups of the configuration reported so far.
+     *
+     * @return The number of lines reporting one
+     */
+    long countFailedLookUps() {
+        return listAppender.getMessages().stream()
+                .filter(event -> event.getMessage().getFormattedMessage().startsWith("Unable to look up the configuration"))
+                .count();
+    }
+
+    @Test
+    @DisplayName("Check a configuration that could not be looked up is looked up again, every parameter being masked until then")
+    void checkFailedLookUpMadeAgain() throws Exception {
+        setupTest(AnnotatedResource.class, "noBodyLogging");
+
+        // Given: an application that is not ready when its first request is logged
+        LateResolver resolver = new LateResolver();
+        AtomicLong now = new AtomicLong(-1);
+        LoggedFeature declaring = featureDeclaring(resolver);
+        declaring.clock = now::get;
+        MethodFilter declaredFilter = declaring.filterFor(resourceInfo);
+
+        // When, then: which parameters it keeps out of its logs is not known
+        assertEquals("code=***&page=***", logRequestWithParameters(declaredFilter));
+
+        // When, then: ready, but not asked again so soon
+        LoggedFeatureConfiguration declared = LoggedFeatureConfiguration.builder()
+                .sensitiveParameters((type, name) -> "code".equals(name))
+                .build();
+        resolver.answer = () -> declared;
+        now.addAndGet(SECONDS.toNanos(10) - 1);
+        assertEquals("code=***&page=***", logRequestWithParameters(declaredFilter));
+        assertEquals(1, resolver.asked.get());
+
+        // When, then: asked again, and for the last time
+        now.incrementAndGet();
+        assertEquals("code=***&page=2", logRequestWithParameters(declaredFilter));
+        now.addAndGet(SECONDS.toNanos(10));
+        assertEquals("code=***&page=2", logRequestWithParameters(declaredFilter));
+        assertEquals(2, resolver.asked.get());
+        assertEquals(1, countFailedLookUps());
+    }
+
+    @Test
+    @DisplayName("Check a look-up failing for a class missing at run time does not fail the request")
+    void checkLookUpMissingClass() throws Exception {
+        setupTest(AnnotatedResource.class, "noBodyLogging");
+
+        LoggedFeature declaring = featureDeclaring(type -> {
+            throw new NoClassDefFoundError("com/company/Settings");
+        });
+
+        assertEquals("code=***&page=***", logRequestWithParameters(declaring.filterFor(resourceInfo)));
+        assertEquals(1, countFailedLookUps());
+    }
+
+    @Test
+    @DisplayName("Check a look-up that keeps failing is neither made nor reported for every request")
+    void checkFailingLookUpPaused() throws Exception {
+        setupTest(AnnotatedResource.class, "noBodyLogging");
+
+        // Given
+        LateResolver resolver = new LateResolver();
+        AtomicLong now = new AtomicLong();
+        LoggedFeature declaring = featureDeclaring(resolver);
+        declaring.clock = now::get;
+        MethodFilter declaredFilter = declaring.filterFor(resourceInfo);
+
+        for (int lookUps = 1; lookUps <= 3; lookUps++) {
+            // When
+            for (int request = 0; request < 20; request++) {
+                assertEquals("code=***&page=***", logRequestWithParameters(declaredFilter));
+            }
+
+            // Then
+            assertEquals(lookUps, resolver.asked.get());
+            assertEquals(lookUps, countFailedLookUps());
+            now.addAndGet(SECONDS.toNanos(10));
+        }
+    }
+
+    @Test
+    @DisplayName("Check a request is logged with one configuration, whatever is looked up while it is processed")
+    void checkRequestKeepsItsConfiguration() throws Exception {
+        setupTest(AnnotatedResource.class, "noBodyLogging");
+
+        // Given: a request started before the configuration could be looked up
+        LateResolver resolver = new LateResolver();
+        AtomicLong now = new AtomicLong();
+        LoggedFeature declaring = featureDeclaring(resolver);
+        declaring.clock = now::get;
+        MethodFilter declaredFilter = declaring.filterFor(resourceInfo);
+        PreMatchContainerRequestContext requestContext = getRequestContext();
+        declaredFilter.filter(requestContext);
+
+        // When: it is for another request in the meantime
+        LoggedFeatureConfiguration declared = LoggedFeatureConfiguration.builder()
+                .fieldName(DURATION, "took")
+                .responseLevel(status -> Level.WARN)
+                .build();
+        resolver.answer = () -> declared;
+        now.addAndGet(SECONDS.toNanos(10));
+        logRequestWithParameters(declaredFilter);
+        declaredFilter.filter(requestContext, getEmptyResponseContext(requestContext));
+
+        // Then
+        List<LogEvent> processed = listAppender.getMessages().stream()
+                .filter(event -> event.getMessage().getFormattedMessage().startsWith("Processed"))
+                .toList();
+        assertEquals(List.of("WARN", "INFO"), processed.stream().map(event -> event.getLevel().name()).toList());
+        assertTrue(processed.getFirst().getContextData().containsKey("took"));
+        assertTrue(processed.getLast().getContextData().containsKey("duration"));
+        assertFalse(processed.getLast().getContextData().containsKey("took"));
+        assertNull(MDC.get("duration"));
+    }
+
+    @Test
+    @DisplayName("Check look-ups made at once are reported once when they fail, and the one that succeeds is kept")
+    void checkLookUpsMadeAtOnce() throws Exception {
+        // Given: three requests waiting for each other, the last to be answered being given the configuration
+        LoggedFeatureConfiguration declared = LoggedFeatureConfiguration.builder().build();
+        CyclicBarrier together = new CyclicBarrier(3);
+        AtomicInteger asked = new AtomicInteger();
+        LoggedFeature declaring = featureDeclaring(type -> {
+            int request = asked.incrementAndGet();
+            awaitAll(together);
+            if (request < 3) {
+                throw new IllegalStateException("Configuration not loaded yet");
+            }
+            return declared;
+        });
+
+        // When
+        List<Thread> requests = Stream.generate(() -> new Thread(() -> declaring.getSetup(null))).limit(3).toList();
+        requests.forEach(Thread::start);
+        for (Thread request : requests) {
+            request.join();
+        }
+
+        // Then
+        assertSame(declared, declaring.getSetup(null).configuration());
+        assertEquals(3, asked.get());
+        assertEquals(1, countFailedLookUps());
+    }
+
+    /**
+     * Waits for the other threads to reach the given barrier.
+     *
+     * @param barrier The barrier to wait at
+     */
+    static void awaitAll(CyclicBarrier barrier) {
+        try {
+            barrier.await(10, SECONDS);
+        } catch (Exception e) {
+            throw new AssertionError("The other threads are missing", e);
+        }
     }
 
     @Test
@@ -2520,6 +2691,24 @@ class LoggedFeatureTest extends AbstractFilterTest {
     interface PlainResource {
 
         void plain();
+
+    }
+
+    /**
+     * Resolver of an application that may not be ready to give its configuration, counting how often it is asked.
+     */
+    static final class LateResolver implements ContextResolver<LoggedFeatureConfiguration> {
+
+        final AtomicInteger asked = new AtomicInteger();
+        Supplier<LoggedFeatureConfiguration> answer = () -> {
+            throw new IllegalStateException("Configuration not loaded yet");
+        };
+
+        @Override
+        public LoggedFeatureConfiguration getContext(Class<?> type) {
+            asked.incrementAndGet();
+            return answer.get();
+        }
 
     }
 

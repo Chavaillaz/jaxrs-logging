@@ -12,6 +12,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.MDC;
 
+import com.chavaillaz.jakarta.rs.LoggedFeature.Setup;
+
 /**
  * Everything a {@link MethodFilter} remembers about one request while it is being processed.
  * <p>
@@ -27,7 +29,7 @@ import org.slf4j.MDC;
  * A request can start on one thread and complete on another (a {@code @Suspended} response resumed from a
  * worker, a reactive resource method), so the flags are atomic and the mutable fields volatile.
  *
- * @see #attach(ContainerRequestContext, MethodFilter)
+ * @see #attach(ContainerRequestContext, MethodFilter, Setup)
  */
 final class RequestState {
 
@@ -41,6 +43,12 @@ final class RequestState {
      * Filter logging this request, the only one to.
      */
     private final MethodFilter filter;
+
+    /**
+     * What the feature works with for this request, from its start to its end: another request may get another one
+     * in the meantime, the configuration of the application being looked up again after a failure.
+     */
+    private final Setup setup;
 
     /**
      * Moment the request started, read back once it completes to report how long it took.
@@ -119,9 +127,11 @@ final class RequestState {
      * Creates the state of a request logged by the given filter, starting its duration measurement.
      *
      * @param filter The filter logging the request
+     * @param setup  What the feature registering the filter works with
      */
-    RequestState(MethodFilter filter) {
+    RequestState(MethodFilter filter, Setup setup) {
         this.filter = filter;
+        this.setup = setup;
         this.startTime = nanoTime();
     }
 
@@ -130,10 +140,11 @@ final class RequestState {
      *
      * @param context The context of the request starting
      * @param filter  The filter logging the request
+     * @param setup   What the feature registering the filter works with
      * @return The state of the request
      */
-    static RequestState attach(ContainerRequestContext context, MethodFilter filter) {
-        RequestState state = new RequestState(filter);
+    static RequestState attach(ContainerRequestContext context, MethodFilter filter, Setup setup) {
+        RequestState state = new RequestState(filter, setup);
         context.setProperty(PROPERTY, state);
         return state;
     }
@@ -178,6 +189,15 @@ final class RequestState {
      */
     MethodFilter getFilter() {
         return filter;
+    }
+
+    /**
+     * Gets what the feature works with for this request.
+     *
+     * @return What the feature works with
+     */
+    Setup getSetup() {
+        return setup;
     }
 
     /**

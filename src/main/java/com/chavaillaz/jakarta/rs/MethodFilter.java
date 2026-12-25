@@ -106,15 +106,6 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
     }
 
     /**
-     * Gets what the feature works with.
-     *
-     * @return What the feature works with
-     */
-    private Setup getSetup() {
-        return feature.getSetup(providers);
-    }
-
-    /**
      * Runs the given logging action, reporting and swallowing anything it throws, so logging a request is
      * never the reason it fails.
      *
@@ -146,9 +137,9 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
      * @param requestContext The context of the request received
      */
     private void start(ContainerRequestContext requestContext) {
-        Setup setup = getSetup();
+        Setup setup = feature.getSetup(providers);
         // Starts measuring the duration, and records this filter as the one logging the request
-        RequestState state = RequestState.attach(requestContext, this);
+        RequestState state = RequestState.attach(requestContext, this, setup);
         // From here on, the entries this thread carries are this request's
         setup.mdc().start(state);
 
@@ -160,7 +151,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
 
         // Without an entity to read, aroundReadFrom is never called
         if (method.requestBody().logs(LOG) && !(requestContext.hasEntity() && requestContext.getLength() != 0)) {
-            logRequest(setup, state, EMPTY);
+            logRequest(state, EMPTY);
         }
     }
 
@@ -234,7 +225,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
                 RequestState state = handledState(context);
                 String body = state == null ? null : state.getRequestBody();
                 if (state != null && isNotBlank(body) && method.requestBody().logs(LOG)) {
-                    logRequest(getSetup(), state, body);
+                    logRequest(state, body);
                 }
             });
         }
@@ -252,7 +243,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
      * @throws WebApplicationException if the entity cannot be read
      */
     @Nullable Object captureRequestBody(ReaderInterceptorContext context, RequestState state) throws IOException, WebApplicationException {
-        return getSetup().bodyCapturer().read(context, captureConfiguration(state, method.requestBody()),
+        return state.getSetup().bodyCapturer().read(context, captureConfiguration(state, method.requestBody()),
                 state::setRequestBody, state::setStreamedRequestBody);
     }
 
@@ -273,13 +264,12 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
      * Logs the request as received, unless the line would repeat one logged already (see
      * {@link RequestState#markRequestLogged(boolean)}), as an entity read twice reaches this twice.
      *
-     * @param setup       What the feature works with
      * @param state       The state of the request, described already
      * @param requestBody The request body to log, blank if none
      */
-    private static void logRequest(Setup setup, RequestState state, String requestBody) {
+    private static void logRequest(RequestState state, String requestBody) {
         if (state.markRequestLogged(isNotBlank(requestBody))) {
-            setup.exchangeLogger().received(state.getMethod(), state.getUri(), requestBody);
+            state.getSetup().exchangeLogger().received(state.getMethod(), state.getUri(), requestBody);
         }
     }
 
@@ -294,7 +284,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
         safely(() -> {
             RequestState state = startedState(requestContext);
             if (state != null) {
-                getSetup().mdc().onBehalfOf(state, () -> describeResponse(state, requestContext, responseContext));
+                state.getSetup().mdc().onBehalfOf(state, () -> describeResponse(state, requestContext, responseContext));
             }
         });
     }
@@ -325,7 +315,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
      * @param responseContext The context of the response to send
      */
     private void describeResponse(RequestState state, ContainerRequestContext requestContext, ContainerResponseContext responseContext) {
-        Setup setup = getSetup();
+        Setup setup = state.getSetup();
         try {
             // First, for the request to be logged with its status whatever fails below
             state.setStatus(responseContext.getStatus());
@@ -334,7 +324,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
             // as much of its body as the method read
             state.endStreamedRequestBody();
             if (method.requestBody().logs(LOG)) {
-                logRequest(setup, state, requireNonNullElse(state.getRequestBody(), EMPTY));
+                logRequest(state, requireNonNullElse(state.getRequestBody(), EMPTY));
             }
 
             setup.mdc().put(RESPONSE_STATUS, valueOf(state.getStatus()));
@@ -367,7 +357,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
             safely(() -> {
                 RequestState state = handledState(context);
                 if (state != null) {
-                    getSetup().mdc().onBehalfOf(state, () -> logResponseWithBody(state));
+                    state.getSetup().mdc().onBehalfOf(state, () -> logResponseWithBody(state));
                 }
             });
         }
@@ -390,7 +380,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
         // An exception that went through Java serialization, thrown over RMI for instance, comes without its response
         int status = failure instanceof WebApplicationException e && e.getResponse() != null ? e.getResponse().getStatus() : 500;
         state.setStatus(status);
-        Setup setup = getSetup();
+        Setup setup = state.getSetup();
         setup.mdc().onBehalfOf(state, () -> setup.mdc().put(RESPONSE_STATUS, valueOf(status)));
         // Nothing failed below 400: the exception carries the response to send, as RESTEasy answers a range of a file
         if (status >= 400) {
@@ -414,7 +404,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
         try {
             String body = state.getResponseBody();
             if (method.responseBody().logs(LogType.MDC)) {
-                getSetup().mdc().put(RESPONSE_BODY, body);
+                state.getSetup().mdc().put(RESPONSE_BODY, body);
             }
             logResponse(state, method.responseBody().logs(LOG) ? requireNonNullElse(body, EMPTY) : EMPTY);
         } catch (RuntimeException e) {
@@ -433,7 +423,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
      * @throws WebApplicationException if the entity cannot be written
      */
     void captureResponseBody(WriterInterceptorContext context, RequestState state) throws IOException, WebApplicationException {
-        getSetup().bodyCapturer().write(context, captureConfiguration(state, method.responseBody()), state::setResponseBody);
+        state.getSetup().bodyCapturer().write(context, captureConfiguration(state, method.responseBody()), state::setResponseBody);
     }
 
     /**
@@ -449,7 +439,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
         if (!state.markCompleted()) {
             return;
         }
-        Setup setup = getSetup();
+        Setup setup = state.getSetup();
         try {
             long duration = state.getElapsedMillis();
             setup.mdc().put(DURATION, valueOf(duration));

@@ -676,8 +676,10 @@ public class LoggingConfiguration implements ContextResolver<LoggedFeatureConfig
 ```
 
 `getContext` is given the class of the feature asking, and the default configuration applies when it returns
-`null`, as without such a resolver. An application registering its providers explicitly can pass the
-configuration to `new LoggedFeature(configuration)` instead.
+`null`, as without such a resolver. When it fails, it is asked again, every ten seconds at most, each failure
+being logged as an error: until it succeeds, the default configuration applies with the value of every parameter
+masked, as nothing tells which ones your application keeps out of its logs. An application registering its
+providers explicitly can pass the configuration to `new LoggedFeature(configuration)` instead.
 
 The entries of `mdcEntries` are given the request and its resource method, so an annotation of your own can
 drive them. An example is available with [UserLogged](src/test/java/com/chavaillaz/jakarta/rs/UserLogged.java)
