@@ -79,6 +79,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.MDC;
 import org.slf4j.event.Level;
 
@@ -193,6 +194,22 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         // Then
         assertEquals("abc-123", processed().getContextData().getValue("request-id"));
         assertEquals("abc-123", response.getOutputHeaders().getFirst(REQUEST_ID_HEADER));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/constant", "/constant/thrown"})
+    @DisplayName("Check requests answered with the same response each get their own identifier")
+    void checkOwnIdentifierReturnedWithSameResponse(String path) throws Exception {
+        // Given
+        Dispatcher constant = dispatcherWith(LoggedFeatureConfiguration.defaults(), ConstantResource.class);
+
+        for (String requestId : List.of("first", "second")) {
+            // When
+            MockHttpResponse response = invoke(constant, MockHttpRequest.get(path).header(REQUEST_ID_HEADER, requestId));
+
+            // Then
+            assertEquals(List.of(requestId), response.getOutputHeaders().get(REQUEST_ID_HEADER));
+        }
     }
 
     @Test
@@ -1053,6 +1070,29 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         @Produces(TEXT_PLAIN)
         public String create(String body) {
             return "user " + body;
+        }
+
+    }
+
+    /**
+     * Answers every request with the same response, returned or thrown.
+     */
+    @Logged
+    @Path("/constant")
+    public static class ConstantResource {
+
+        static final Response ACCEPTED = Response.accepted().build();
+        static final WebApplicationException GONE = new WebApplicationException(Response.status(410).build());
+
+        @GET
+        public Response get() {
+            return ACCEPTED;
+        }
+
+        @GET
+        @Path("/thrown")
+        public Response fail() {
+            throw GONE;
         }
 
     }

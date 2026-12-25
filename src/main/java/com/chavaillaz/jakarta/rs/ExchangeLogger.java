@@ -7,6 +7,8 @@ import static org.apache.commons.lang3.StringUtils.LF;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
 import jakarta.ws.rs.core.MultivaluedMap;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -68,7 +70,8 @@ final class ExchangeLogger {
 
     /**
      * Returns the identifier a request was logged under to the caller, in the header the configuration names,
-     * unless the response carries that header already, whatever its casing.
+     * unless the response carries that header already, whatever its casing. The one an earlier request left there is
+     * replaced though, as an application may answer them all with the same response, kept in a constant for example.
      *
      * @param headers   The headers of the response to be sent
      * @param requestId The identifier the request was logged under, {@code null} if unknown
@@ -76,9 +79,39 @@ final class ExchangeLogger {
     void returnRequestId(MultivaluedMap<String, Object> headers, @Nullable String requestId) {
         String header = configuration.getReturnedRequestIdHeader();
         // Compared without regard to case, as a container may back the response headers with a case-sensitive map
-        if (header != null && isNotBlank(requestId) && headers.keySet().stream().noneMatch(header::equalsIgnoreCase)) {
-            headers.putSingle(header, requestId);
+        if (header != null && isNotBlank(requestId) && headers.keySet().stream()
+                .filter(header::equalsIgnoreCase)
+                .allMatch(name -> headers.get(name) instanceof ReturnedRequestId returned && returned.isUntouched())) {
+            // A new list, as the previous one may be read meanwhile to answer the earlier request
+            headers.put(header, new ReturnedRequestId(requestId));
         }
+    }
+
+    /**
+     * Values of the header an identifier was returned in: a list as any other, holding the string whoever reads
+     * the header expects, but whose type tells that identifier from one the application set.
+     */
+    private static final class ReturnedRequestId extends ArrayList<Object> {
+
+        /**
+         * Creates the values of the header returning the given identifier.
+         *
+         * @param requestId The identifier the request was logged under
+         */
+        ReturnedRequestId(String requestId) {
+            super(List.of(requestId));
+        }
+
+        /**
+         * Indicates whether the list was left as it was put, as setting a header changes its list in place in some
+         * containers.
+         *
+         * @return {@code true} if the header holds the identifier returned, {@code false} if the application set it
+         */
+        boolean isUntouched() {
+            return modCount == 0;
+        }
+
     }
 
 }

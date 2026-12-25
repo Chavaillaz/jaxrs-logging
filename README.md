@@ -151,6 +151,11 @@ response points straight at the request. A header already set by the application
 of it) is left alone. The [configuration](#configuration) reads and returns it in another header with
 `requestIdHeader`, or stops returning it with `withoutReturnedRequestId()`.
 
+A `Response` the application keeps to answer several requests, in a constant or a cache, returns each of them
+its own identifier. Requests answered at the same moment share its headers, though, and the identifier it held
+last is returned by a copy made of it (`Response.fromResponse`) and by a method that is not logged: build a
+response per request where the callers rely on it.
+
 Additional logging features can be activated by adding `@LoggedBody` (repeatable) to `@Logged`:
 
 ```java
