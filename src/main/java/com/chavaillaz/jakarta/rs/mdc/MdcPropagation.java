@@ -29,6 +29,9 @@ import com.chavaillaz.jakarta.rs.internal.ThreadEntries;
  * wrapped here runs with a copy of the context map of the thread wrapping it, and gives its thread back its own
  * context map once done, so a pooled thread never carries the entries of one task into the next.
  * <p>
+ * The executor Quarkus provides is not to be wrapped, nor a task given to it: it shares the MDC of the request with
+ * the task already, and restoring the map would remove what the request put there while the task ran.
+ * <p>
  * Every method rejects a {@code null} argument right away, rather than once run on a pool thread.
  */
 public final class MdcPropagation {

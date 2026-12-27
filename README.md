@@ -634,6 +634,10 @@ or `invokeAll`/`invokeAny`) propagates context automatically:
 ExecutorService executorService = MdcPropagation.wrap(Executors.newFixedThreadPool(10));
 ```
 
+On Quarkus, only wrap a pool the application creates, not the executor Quarkus provides (`ManagedExecutor`), nor a
+task given to it: that one shares the MDC of the request with the task already, so giving the thread its previous
+context map back would remove what the request put in MDC while the task ran.
+
 ### CompletableFuture
 
 Every `*Async` method of `CompletableFuture` accepts an `Executor`, so passing a wrapped one to each stage
