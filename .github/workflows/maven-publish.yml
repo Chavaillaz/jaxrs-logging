@@ -1,7 +1,8 @@
 name: Publish to Maven Central
 on:
+  # GitHub tells no workflow of the creation of a release saved as a draft first, only of its publication
   release:
-    types: [ created ]
+    types: [ published ]
 jobs:
   publish:
     runs-on: ubuntu-latest
