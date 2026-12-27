@@ -326,8 +326,9 @@ The mappings declared on every declaration site of the resource method - itself,
 the interfaces and superclasses of its class, the class itself - all apply, but a parameter is mapped once at
 most: of the mappings naming it, the one declared closest to the resource method wins (see
 [Annotation resolution](#annotation-resolution)), and among those declared at the same place, the first one,
-whether they map the parameter or exclude it. An automatic mapping leaves out the parameters named by the
-mappings that apply.
+whether they map the parameter or exclude it. Several mappings may share an MDC key: in the same order, the first
+one whose parameter has a value in the request fills it, as a tenant read from the path, or else from a header. An
+automatic mapping leaves out the parameters named by the mappings that apply.
 
 Every MDC entry the library creates is removed once the request has been logged. When a request completes
 on a different thread than the one that started it (a resumed `@Suspended` response, a reactive resource

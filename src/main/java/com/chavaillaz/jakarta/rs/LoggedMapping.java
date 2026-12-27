@@ -14,8 +14,9 @@ import java.lang.annotation.Target;
  * activates the logging of its requests as {@link Logged} does.
  * <p>
  * The mappings of every declaration site apply (see {@link LoggedUtils#getDeclarationSites}), but a parameter is
- * mapped once at most, by the mapping naming it on the most specific site, the first one declared there. An
- * automatic mapping leaves out the parameters the others name.
+ * mapped once at most, by the mapping naming it on the most specific site, the first one declared there. In the
+ * same order, the first mapping to an MDC key that the request gives a value for fills it. An automatic mapping
+ * leaves out the parameters the others name.
  */
 @Documented
 @Retention(RUNTIME)

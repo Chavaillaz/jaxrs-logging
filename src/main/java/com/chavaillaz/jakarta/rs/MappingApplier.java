@@ -31,17 +31,18 @@ import com.chavaillaz.jakarta.rs.LoggedMapping.MappingType;
  * Mappings apply so the more specific intent wins (see {@link #inApplicationOrder(Collection)}): exclusions
  * first - mappings declaring no MDC key - then explicit mappings, then automatic ones. A mapping claims the names
  * of the parameters it reads, per type, and a later one leaves a claimed parameter alone, so no parameter is
- * mapped twice, nor once excluded. An automatic mapping only adds entries (see {@link #applyAutomatic}).
+ * mapped twice, nor once excluded. Of several explicit mappings to one MDC key, the first one the request gives a
+ * value for fills it. An automatic mapping only adds entries (see {@link #applyAutomatic}).
  */
 final class MappingApplier {
 
     /**
      * Order the mappings apply in: explicit ones before automatic ones, so an automatic mapping only maps
-     * what no explicit one claimed, and on their MDC key within each, which puts exclusions - declaring
-     * none - first. The sort being stable, mappings equal on both keep the order they were declared in.
+     * what no explicit one claimed, and exclusions - declaring no MDC key - first. The sort being stable, the
+     * others keep the order they were declared in, the one declared closest to the resource method first.
      */
     private static final Comparator<LoggedMapping> APPLICATION_ORDER = comparing(LoggedMapping::auto)
-            .thenComparing(LoggedMapping::mdcKey);
+            .thenComparing(mapping -> isNotBlank(mapping.mdcKey()));
 
     private final BiPredicate<MappingType, String> sensitive;
     private final Predicate<String> taken;
@@ -87,6 +88,7 @@ final class MappingApplier {
         // The keys of the explicit mappings, which apply first: whether the request carries the parameters
         // they read or not, an automatic mapping never puts an entry under one of them
         Set<String> explicitKeys = new HashSet<>();
+        Set<String> filledKeys = new HashSet<>();
         for (LoggedMapping mapping : mappings) {
             Set<String> claimedNames = claimed.computeIfAbsent(mapping.type(), MappingApplier::newClaimedNames);
             if (mapping.auto()) {
@@ -94,7 +96,11 @@ final class MappingApplier {
             } else if (claim(mapping, claimedNames) && isNotBlank(mapping.mdcKey())) {
                 String key = mapping.mdcPrefix() + mapping.mdcKey();
                 explicitKeys.add(key);
-                applyExplicit(mapping, key, parameters.apply(mapping.type()), output);
+                String value = valueOf(mapping, parameters.apply(mapping.type()));
+                // A blank value makes no entry (see RequestMdc#put), and leaves the key to the next mapping to it
+                if (isNotBlank(value) && filledKeys.add(key)) {
+                    output.accept(key, value);
+                }
             }
         }
     }
@@ -133,22 +139,21 @@ final class MappingApplier {
     }
 
     /**
-     * Maps the first of the parameters the given mapping names that the request has, in the order declared, to
-     * the MDC key the mapping declares.
+     * Gets the value an explicit mapping has for its MDC key: the one of the first of the parameters it names
+     * that the request has, in the order declared.
      *
      * @param mapping    The explicit mapping to apply
-     * @param key        The MDC key the mapping declares, its prefix included
      * @param parameters The parameters of the request of the type of the mapping, by name
-     * @param output     What to do with the MDC entry the mapping asks for
+     * @return The value of the parameter, {@code null} if the request has none of those named
      */
-    private static void applyExplicit(LoggedMapping mapping, String key, Map<String, List<String>> parameters, BiConsumer<String, @Nullable String> output) {
+    private static @Nullable String valueOf(LoggedMapping mapping, Map<String, List<String>> parameters) {
         for (String name : mapping.paramNames()) {
             List<String> values = parameters.get(name);
             if (values != null && !values.isEmpty()) {
-                output.accept(key, sanitize(values.getFirst()));
-                return;
+                return sanitize(values.getFirst());
             }
         }
+        return null;
     }
 
     /**
