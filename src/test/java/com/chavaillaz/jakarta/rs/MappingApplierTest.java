@@ -1,12 +1,14 @@
 package com.chavaillaz.jakarta.rs;
 
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.HEADER;
+import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.QUERY;
 import static com.chavaillaz.jakarta.rs.MappingApplier.inApplicationOrder;
 import static java.util.Arrays.asList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,6 +17,8 @@ import java.util.TreeMap;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import com.chavaillaz.jakarta.rs.LoggedMapping.MappingType;
 
@@ -46,9 +50,14 @@ class MappingApplierTest {
         @LoggedMapping(type = HEADER, mdcKey = "agent", paramNames = "User-Agent")
         void claimed();
 
-        @LoggedMapping(type = QUERY, mdcKey = "second", paramNames = {"id", "other"})
         @LoggedMapping(type = QUERY, mdcKey = "first", paramNames = "id")
+        @LoggedMapping(type = QUERY, mdcKey = "second", paramNames = {"id", "other"})
         void competing();
+
+        @LoggedMapping(type = PATH, mdcPrefix = "request-", mdcKey = "tenant", paramNames = "tenant")
+        @LoggedMapping(type = HEADER, mdcKey = "request-tenant", paramNames = "X-Tenant")
+        @LoggedMapping(type = QUERY, mdcPrefix = "request-", mdcKey = "tenant", paramNames = "tenant")
+        void sharing();
 
         @LoggedMapping(type = QUERY, auto = true)
         @LoggedMapping(type = QUERY, mdcKey = "b", paramNames = "b")
@@ -175,6 +184,27 @@ class MappingApplierTest {
         assertEquals(Map.of("first", "42"), apply("competing", QUERY, parameters));
     }
 
+    @ParameterizedTest(name = "path {0}, header {1}, query {2}")
+    @CsvSource({
+            "path, header, query, path",
+            "'', header, query, header",
+            "' ', header, query, header",
+            ", header, query, header",
+            ", , query, query"
+    })
+    @DisplayName("Check the first mapping to a key that the request gives a value for fills it")
+    void checkFirstMappingWithValueFillsKey(String path, String header, String query, String expected) throws Exception {
+        Map<MappingType, Map<String, List<String>>> parameters = Map.of(
+                PATH, path == null ? Map.of() : Map.of("tenant", List.of(path)),
+                HEADER, headers(header == null ? Map.of() : Map.of("X-Tenant", List.of(header))),
+                QUERY, Map.of("tenant", List.of(query)));
+        List<String> entries = new ArrayList<>();
+
+        applier.apply(inApplicationOrder(mappingsOf("sharing")), parameters::get, (key, value) -> entries.add(key + "=" + value));
+
+        assertEquals(List.of("request-tenant=" + expected), entries);
+    }
+
     @Test
     @DisplayName("Check an automatic mapping puts nothing under the key of an explicit one, applied or not")
     void checkAutomaticMappingLeavesExplicitKeysAlone() throws Exception {
@@ -199,7 +229,7 @@ class MappingApplierTest {
     void checkApplicationOrder() throws Exception {
         List<LoggedMapping> mappings = inApplicationOrder(mappingsOf("unordered"));
 
-        assertEquals(List.of("", "a", "b", ""), mappings.stream().map(LoggedMapping::mdcKey).toList());
+        assertEquals(List.of("", "b", "a", ""), mappings.stream().map(LoggedMapping::mdcKey).toList());
         assertEquals(List.of(false, false, false, true), mappings.stream().map(LoggedMapping::auto).toList());
     }
 
