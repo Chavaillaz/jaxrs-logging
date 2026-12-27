@@ -166,7 +166,7 @@ its own identifier. Requests answered at the same moment share its headers, thou
 last is returned by a copy made of it (`Response.fromResponse`) and by a method that is not logged: build a
 response per request where the callers rely on it.
 
-Additional logging features can be activated by adding `@LoggedBody` (repeatable) to `@Logged`:
+Additional logging features can be activated with `@LoggedBody`, inside `@Logged` or in place of it:
 
 ```java
 @Logged(@LoggedBody(value = {LOG, MDC}, filters = YourBodyFilter.class, limit = 10_000))
@@ -191,11 +191,14 @@ By default, `@LoggedBody` applies to both the request and the response. Repeat t
 @LoggedBody(value = LOG, directions = RESPONSE)
 ```
 
+Several can also be given inside `@Logged`, as in `@Logged({@LoggedBody(...), @LoggedBody(...)})`, but not next to
+it: the compiler wraps them in a `@Logged` of its own, and refuses a second one.
+
 A configuration applying to a single direction wins over one applying to both, and among several as specific
 as one another, the first one declared wins.
 
 `@LoggedBody` and `@LoggedMapping` activate the logging too, as they configure it: a method declaring a single
-`@LoggedBody`, or several, has its requests logged, bodies included, whether it is `@Logged` or not.
+`@LoggedBody`, or several, has its requests logged, bodies included, without any `@Logged`.
 
 A captured body is buffered in memory, which is why `limit` defaults to 64 KiB: enough for the payloads of most
 APIs, while a large (or client-controlled) one costs no more than that, in memory and in the logs. A body cut
