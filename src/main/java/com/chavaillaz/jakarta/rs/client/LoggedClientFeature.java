@@ -34,6 +34,7 @@ import jakarta.ws.rs.client.ClientResponseContext;
 import jakarta.ws.rs.client.ClientResponseFilter;
 import jakarta.ws.rs.core.Feature;
 import jakarta.ws.rs.core.FeatureContext;
+import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.ext.ReaderInterceptor;
 import jakarta.ws.rs.ext.ReaderInterceptorContext;
 import jakarta.ws.rs.ext.WriterInterceptor;
@@ -45,6 +46,7 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.IntFunction;
@@ -68,6 +70,7 @@ import com.chavaillaz.jakarta.rs.internal.BodyCapturer;
 import com.chavaillaz.jakarta.rs.internal.LoggedBodyConfiguration;
 import com.chavaillaz.jakarta.rs.internal.LoggedBodyFilterFactory;
 import com.chavaillaz.jakarta.rs.internal.LoggingGuard;
+import com.chavaillaz.jakarta.rs.internal.OwnRequestId;
 
 /**
  * Client-side counterpart of {@link LoggedFeature}, logging the calls made through a JAX-RS {@code Client},
@@ -131,6 +134,13 @@ public final class LoggedClientFeature implements Feature {
      * logging it to carry, see {@link #withRequestId(Object, Runnable)}.
      */
     private static final String REQUEST_ID_PROPERTY = LoggedClientFeature.class.getName() + ".requestId";
+
+    /**
+     * Name of the request property holding the headers this feature put that identifier in, which tells an
+     * {@code Invocation} executed again from a call repeated with a copy of them, see
+     * {@link #propagateRequestId(ClientRequestContext)}.
+     */
+    private static final String REQUEST_HEADERS_PROPERTY = LoggedClientFeature.class.getName() + ".requestHeaders";
 
     private final String requestIdKey;
     private final String requestIdHeader;
@@ -436,6 +446,8 @@ public final class LoggedClientFeature implements Feature {
         // Guarded apart, so a call that cannot be described still carries the identifier
         safely(() -> propagateRequestId(requestContext));
         safely(() -> {
+            // Kept with the properties of an Invocation executed again, as its headers are
+            requestContext.setProperty(RESPONSE_BODY_LOGGED_PROPERTY, false);
             requestContext.setProperty(REQUEST_TIME_PROPERTY, nanoTime());
             String uri = loggedUriOf(requestContext.getUri());
             requestContext.setProperty(REQUEST_METHOD_PROPERTY, requestContext.getMethod());
@@ -446,18 +458,29 @@ public final class LoggedClientFeature implements Feature {
     }
 
     /**
-     * Sets the request identifier on the given request, unless it already carries one.
+     * Sets the request identifier on the given request, unless the calling code gave it one. The identifier a
+     * previous execution of an {@code Invocation} was given, which the client of RESTEasy keeps, is replaced. A call
+     * a filter repeats with a copy of its headers, as the one of Jersey answering a {@code 401} does, keeps its own.
      *
      * @param requestContext The context of the request about to be sent
      */
     private void propagateRequestId(ClientRequestContext requestContext) {
+        MultivaluedMap<String, Object> headers = requestContext.getHeaders();
         // Compared without regard to case, as the headers of a client request may be a case-sensitive map
-        if (requestContext.getHeaders().keySet().stream().noneMatch(requestIdHeader::equalsIgnoreCase)) {
+        if (headers.keySet().stream()
+                .filter(requestIdHeader::equalsIgnoreCase)
+                .allMatch(name -> headers.get(name) instanceof OwnRequestId own && own.isUntouched()
+                        && headers == requestContext.getProperty(REQUEST_HEADERS_PROPERTY))) {
             // Sanitized as a LoggedFeature does one it receives: a control character in a header fails the call in
             // the HTTP client of the JDK, and a blank identifier correlates nothing
             String requestId = requestIdOf(MDC.get(requestIdKey));
-            requestContext.getHeaders().putSingle(requestIdHeader, requestId);
+            // A new list, as the previous one may be read meanwhile by an execution on another thread
+            headers.put(requestIdHeader, new OwnRequestId(requestId));
             requestContext.setProperty(REQUEST_ID_PROPERTY, requestId);
+            requestContext.setProperty(REQUEST_HEADERS_PROPERTY, headers);
+        } else if (!Objects.equals(requestContext.getProperty(REQUEST_ID_PROPERTY), headers.getFirst(requestIdHeader))) {
+            // Of a previous execution, the calling code having given this one another identifier
+            requestContext.removeProperty(REQUEST_ID_PROPERTY);
         }
     }
 
