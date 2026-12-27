@@ -2,6 +2,7 @@ package com.chavaillaz.jakarta.rs.filter;
 
 import static java.util.Arrays.asList;
 import static java.util.regex.Pattern.DOTALL;
+import static java.util.regex.Pattern.quote;
 import static java.util.stream.Collectors.joining;
 
 import java.util.Collection;
@@ -10,7 +11,8 @@ import java.util.regex.Pattern;
 import com.chavaillaz.jakarta.rs.LoggedBody;
 
 /**
- * Masks the value of the named properties of a JSON body, at any depth, their names matched exactly.
+ * Masks the value of the named properties of a JSON body, at any depth, their names matched exactly, whether the body
+ * escapes some of their characters or not.
  * <pre>{@code
  * new JsonMaskingBodyFilter("password", "token");
  * // {"user":"jane","password":"hunter2"} -> {"user":"jane","password":"***"}
@@ -60,9 +62,36 @@ public class JsonMaskingBodyFilter extends MaskingBodyFilter {
             throw new IllegalArgumentException("At least one property name is required to mask anything");
         }
         String names = properties.stream()
-                .map(Pattern::quote)
+                .map(JsonMaskingBodyFilter::inAnySpelling)
                 .collect(joining("|"));
         return Pattern.compile("\"(?:" + names + ")\"\\s*:\\s*(" + SCALAR + ")", DOTALL);
+    }
+
+    /**
+     * Builds the pattern matching the given name however a body spells it, each of its characters as it is or escaped.
+     *
+     * @param name The name of a JSON property
+     * @return The pattern, without any capturing group
+     */
+    private static String inAnySpelling(String name) {
+        return name.codePoints()
+                .mapToObj(Character::toString)
+                .map(character -> "(?:" + quote(character) + "|" + escaped(character) + ")")
+                .collect(joining());
+    }
+
+    /**
+     * Builds the pattern matching the escape sequences of the given character.
+     *
+     * @param character The character, as a string because one beyond the first 65,536 takes two sequences
+     * @return The pattern, without any capturing group
+     */
+    private static String escaped(String character) {
+        String sequences = character.chars()
+                .mapToObj("\\\\u(?i:%04x)"::formatted)
+                .collect(joining());
+        int letter = "\"\\/\b\f\n\r\t".indexOf(character);
+        return letter < 0 ? sequences : sequences + "|\\\\" + quote("\"\\/bfnrt".substring(letter, letter + 1));
     }
 
 }

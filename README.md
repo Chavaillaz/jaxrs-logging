@@ -434,9 +434,11 @@ logs is kept out of them. Three ready-made ones cover the usual cases:
 grant_type=password&password=hunter2   ->  grant_type=password&password=***
 ```
 
-Names are matched as the body writes them, case included: masking `password` leaves `Password` and
-`new_password` as they are. The same goes for a `password` holding a JSON object or array: name the properties
-inside the object, and mask the values of an array with a filter of your own.
+Names are matched exactly, case included: masking `password` leaves `Password` and `new_password` as they are.
+Give them as the application knows them, whichever characters the body escapes in JSON or percent-encodes (as
+UTF-8) in a form: `user[password]` also covers the `user%5Bpassword%5D` of a browser, and `contraseña` the
+`contrase\u00f1a` of many a JSON library. A `password` holding a JSON object or array is left as it is as well: name
+the properties inside the object, and mask the values of an array with a filter of your own.
 
 `@LoggedBody(filters = ...)` takes classes, which must be instantiable without arguments, so configuring
 one for a resource means declaring a subclass that fixes its arguments:
