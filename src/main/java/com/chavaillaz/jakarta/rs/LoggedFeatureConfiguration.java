@@ -319,6 +319,9 @@ public final class LoggedFeatureConfiguration {
          * The identifier is sanitized and truncated like one read from the header, and a request the strategy
          * obtains none for - {@code null}, blank, or failing - gets a random UUID. Defaults to reading the
          * {@link #requestIdHeader(String) request identifier header}.
+         * <p>
+         * The strategy can also read the identifier a servlet filter or a tracer put in MDC, be it under the name
+         * of the field. The entry of the request then takes the place of theirs, and is removed once it is logged.
          *
          * @param strategy The strategy getting the identifier of the given request
          * @return This builder

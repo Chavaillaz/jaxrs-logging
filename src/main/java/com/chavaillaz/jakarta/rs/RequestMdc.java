@@ -69,25 +69,26 @@ final class RequestMdc {
     void put(String key, @Nullable String value) {
         // A blank value is noise in every structured line, and reads as a legitimately empty one
         if (isNotBlank(value)) {
-            MDC.put(key, value);
-            record(key, value);
+            MDC.put(key, record(key, value));
         }
     }
 
     /**
      * Records the given entry as put for the request the current thread carries, see {@link ThreadEntries}.
      *
-     * @param key   The MDC key just put on the current thread
-     * @param value The value just put for that key
+     * @param key   The MDC key
+     * @param value The value of the entry
+     * @return The value to put for that key, an object only this library puts there (see {@link #removeLeftovers()})
      */
-    private static void record(String key, String value) {
+    private static String record(String key, String value) {
         Map<String, String> entries = ThreadEntries.get();
         if (entries == null) {
             // Put while no request is bound to the thread: recorded all the same, for the next request to sweep
             entries = new ConcurrentHashMap<>();
             ThreadEntries.set(entries);
         }
-        entries.put(key, value);
+        // The same one for an equal value, which another thread may hold already
+        return entries.compute(key, (name, recorded) -> value.equals(recorded) ? recorded : new String(value));
     }
 
     /**
@@ -140,22 +141,14 @@ final class RequestMdc {
     }
 
     /**
-     * Starts the entries of the given request on the current thread, which from then on carries them.
-     * <p>
-     * Sweeps first what a previous request left on the thread, the fields and its other entries (see
-     * {@link #removeLeftovers()}): one completed on another thread, whose completion the container never reached,
-     * or whose resource method still sent events once it was logged, which would otherwise mislabel every line of
-     * the requests the pooled thread serves next.
+     * Starts the entries of the given request on the current thread, which from then on carries them, instead of
+     * what the application put there under the name of a field. What a previous request left on the thread has been
+     * swept already (see {@link #sweep()}).
      *
      * @param state The state of the request starting
      */
     void start(RequestState state) {
-        // Without a field nothing is left: an entry equal to one of the previous request was put for this one then,
-        // as on Quarkus, where the context map follows the request from one thread to another
-        if (fieldNames.values().stream().anyMatch(key -> MDC.get(key) != null)) {
-            removeFields();
-            removeLeftovers();
-        }
+        removeFields();
         state.setInitialContext(requireNonNullElse(MDC.getCopyOfContextMap(), Map.of()));
         ThreadEntries.set(state.getMdcEntries());
     }
@@ -166,7 +159,8 @@ final class RequestMdc {
      * <p>
      * A request leaves its entries on the thread that started it when it completes elsewhere, when the runtime
      * answers an exception no {@code ExceptionMapper} handles outside of JAX-RS, as Apache CXF does, or when its
-     * resource method still sends events once it is logged.
+     * resource method still sends events once it is logged. They would mislabel every line of the requests the
+     * pooled thread serves next.
      */
     static void sweep() {
         removeLeftovers();
@@ -176,17 +170,29 @@ final class RequestMdc {
     /**
      * Removes from the current thread's context map the entries the request it carried last put there, those
      * still holding the value that request put: the thread may have put its own under the same key since, as a
-     * servlet filter describing the next request does.
+     * servlet filter describing the next request does. It may even be equal, for two requests of the same caller, so
+     * the very object put is looked for.
      */
     private static void removeLeftovers() {
         Map<String, String> entries = ThreadEntries.get();
         if (entries != null) {
             entries.forEach((key, value) -> {
-                if (value.equals(MDC.get(key))) {
+                if (isSame(value, MDC.get(key))) {
                     MDC.remove(key);
                 }
             });
         }
+    }
+
+    /**
+     * Indicates whether the two given values are the same object, rather than equal ones.
+     *
+     * @param first  The first value
+     * @param second The second value, {@code null} if there is none
+     * @return {@code true} if both are one object, {@code false} otherwise
+     */
+    private static boolean isSame(Object first, @Nullable Object second) {
+        return first == second;
     }
 
     /**

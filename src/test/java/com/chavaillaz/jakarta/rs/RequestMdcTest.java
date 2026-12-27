@@ -125,6 +125,7 @@ class RequestMdcTest {
         mdc.put(REQUEST_ID, "previous");
 
         // When
+        RequestMdc.sweep();
         mdc.start(request());
 
         // Then
@@ -147,6 +148,7 @@ class RequestMdcTest {
         MDC.put("region", "eu");
 
         // When
+        RequestMdc.sweep();
         mdc.start(request());
 
         // Then: whether the previous request had put the same or not
@@ -168,6 +170,7 @@ class RequestMdcTest {
         MDC.setContextMap(saved);
 
         // When
+        RequestMdc.sweep();
         mdc.start(request());
 
         // Then
@@ -553,6 +556,7 @@ class RequestMdcTest {
      */
     private RequestState suspendedRequest() {
         RequestState suspended = request();
+        RequestMdc.sweep();
         mdc.start(suspended);
         mdc.put(REQUEST_ID, "suspended");
         return suspended;
@@ -609,6 +613,23 @@ class RequestMdcTest {
         assertNull(swept);
         assertEquals("put-since", MDC.get("custom-key"));
         assertEquals("abc-123", MDC.get(REQUEST_ID.getDefaultName()));
+    }
+
+    @Test
+    @DisplayName("Check a sweep removes an entry put again for its request since, with the same value")
+    void checkLeftoverPutAgainSwept() {
+        // Given: a thread left with the entry of a request, which completed on another one putting it again
+        mdc.start(request());
+        mdc.put(RESPONSE_STATUS, "200");
+        Map<String, String> left = MDC.getCopyOfContextMap();
+        mdc.put(RESPONSE_STATUS, "200");
+        MDC.setContextMap(left);
+
+        // When
+        RequestMdc.sweep();
+
+        // Then
+        assertNull(mdc.get(RESPONSE_STATUS));
     }
 
     @Test
