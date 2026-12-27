@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 import jakarta.annotation.Priority;
 import jakarta.ws.rs.ConstrainedTo;
@@ -648,6 +649,37 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         // Then
         assertEquals("words 1000", response.getContentAsString());
         assertEquals("Received POST /upload/" + path + LF + body, received().getMessage().getFormattedMessage());
+    }
+
+    static Stream<Arguments> callbacksFailingWithError() {
+        return Stream.of(
+                arguments("mdcEntries", LoggedFeatureConfiguration.builder().mdcEntries((request, resource) -> overflow())),
+                arguments("requestId", LoggedFeatureConfiguration.builder().requestId(request -> overflow())),
+                arguments("sensitiveParameters", LoggedFeatureConfiguration.builder().sensitiveParameters((type, name) -> overflow())),
+                arguments("responseLevel", LoggedFeatureConfiguration.builder().responseLevel(status -> overflow())),
+                arguments("bodyCapture", LoggedFeatureConfiguration.builder().bodyCapture(limit -> overflow())));
+    }
+
+    static <T> T overflow() {
+        throw new StackOverflowError();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("callbacksFailingWithError")
+    @DisplayName("Check a request is served and logged when a callback of the application fails with an error")
+    void checkRequestServedWhenCallbackFailsWithError(String callback, LoggedFeatureConfiguration.Builder configuration) throws Exception {
+        // Given
+        Dispatcher failing = dispatcherWith(configuration.build(), UploadResource.class);
+
+        // When
+        MockHttpResponse response = invoke(failing, MockHttpRequest.post("/upload/text?topic=news")
+                .contentType(TEXT_PLAIN)
+                .content("hello".getBytes(UTF_8)));
+
+        // Then
+        assertEquals("text 104", response.getContentAsString());
+        assertNotNull(received());
+        assertNotNull(processed());
     }
 
     @Test

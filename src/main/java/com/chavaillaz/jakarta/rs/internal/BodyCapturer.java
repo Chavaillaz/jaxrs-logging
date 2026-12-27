@@ -2,6 +2,7 @@ package com.chavaillaz.jakarta.rs.internal;
 
 import static com.chavaillaz.jakarta.rs.internal.LoggingGuard.report;
 import static com.chavaillaz.jakarta.rs.internal.LoggingGuard.safely;
+import static com.chavaillaz.jakarta.rs.internal.LoggingGuard.throwIfFatal;
 
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.ext.InterceptorContext;
@@ -167,8 +168,9 @@ public final class BodyCapturer {
             capture = new GuardedBodyCapture(capture, log);
             wiring.accept(capture);
             return capture;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             release(capture);
+            throwIfFatal(e);
             report(log, CAPTURE_FAILURE, e);
             return null;
         }
@@ -225,8 +227,9 @@ public final class BodyCapturer {
             if (capture != null) {
                 capture.close();
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             // Best effort: the failure that led here is the one being reported
+            throwIfFatal(ignored);
         }
     }
 

@@ -1,6 +1,7 @@
 package com.chavaillaz.jakarta.rs.internal;
 
 import static com.chavaillaz.jakarta.rs.capture.BoundedBodyCapture.FILTERING_FAILURE_MARKER;
+import static com.chavaillaz.jakarta.rs.internal.LoggingGuard.throwIfFatal;
 import static java.util.Arrays.asList;
 
 import java.util.Collection;
@@ -105,7 +106,8 @@ public class LoggedBodyFilterFactory {
         return cache.computeIfAbsent(type, ignored -> {
             try {
                 return type.getConstructor().newInstance();
-            } catch (Exception | LinkageError e) {
+            } catch (Throwable e) {
+                throwIfFatal(e);
                 log.error("Unable to instantiate body filter {}, the bodies it applies to are dropped rather than logged unfiltered", type, e);
                 return FAILED_BODY_FILTER;
             }

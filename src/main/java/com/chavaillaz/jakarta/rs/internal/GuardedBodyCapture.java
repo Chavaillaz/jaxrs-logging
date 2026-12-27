@@ -5,10 +5,10 @@ import static com.chavaillaz.jakarta.rs.internal.BodyCapturer.CAPTURE_FAILURE;
 import static com.chavaillaz.jakarta.rs.internal.BodyCapturer.FILTER_FAILURE;
 import static com.chavaillaz.jakarta.rs.internal.LoggingGuard.report;
 import static com.chavaillaz.jakarta.rs.internal.LoggingGuard.safely;
+import static com.chavaillaz.jakarta.rs.internal.LoggingGuard.throwIfFatal;
 import static org.apache.commons.lang3.exception.ExceptionUtils.getThrowableList;
 
 import jakarta.ws.rs.core.MediaType;
-import java.io.IOException;
 import java.io.OutputStream;
 import java.util.List;
 
@@ -108,7 +108,7 @@ final class GuardedBodyCapture implements LoggedBodyCapture {
             if (isOpen()) {
                 try {
                     sink.write(b);
-                } catch (IOException | RuntimeException e) {
+                } catch (Throwable e) {
                     fail(e);
                 }
             }
@@ -119,7 +119,7 @@ final class GuardedBodyCapture implements LoggedBodyCapture {
             if (isOpen()) {
                 try {
                     sink.write(b, off, len);
-                } catch (IOException | RuntimeException e) {
+                } catch (Throwable e) {
                     fail(e);
                 }
             }
@@ -130,7 +130,7 @@ final class GuardedBodyCapture implements LoggedBodyCapture {
             if (isOpen()) {
                 try {
                     sink.flush();
-                } catch (IOException | RuntimeException e) {
+                } catch (Throwable e) {
                     fail(e);
                 }
             }
@@ -142,7 +142,7 @@ final class GuardedBodyCapture implements LoggedBodyCapture {
             if (isOpen()) {
                 try {
                     sink.close();
-                } catch (IOException | RuntimeException e) {
+                } catch (Throwable e) {
                     fail(e);
                 }
             }
@@ -163,7 +163,8 @@ final class GuardedBodyCapture implements LoggedBodyCapture {
          *
          * @param failure The failure of the sink
          */
-        private void fail(Exception failure) {
+        private void fail(Throwable failure) {
+            throwIfFatal(failure);
             failed = true;
             report(log, CAPTURE_FAILURE, failure);
         }
@@ -191,7 +192,7 @@ final class GuardedBodyCapture implements LoggedBodyCapture {
             }
             try {
                 filter.filter(body);
-            } catch (Exception | StackOverflowError e) {
+            } catch (Throwable e) {
                 drop(e);
                 body.setLength(0);
                 body.append(FILTERING_FAILURE_MARKER);
@@ -205,7 +206,7 @@ final class GuardedBodyCapture implements LoggedBodyCapture {
             }
             try {
                 return filter.apply(body);
-            } catch (Exception | StackOverflowError e) {
+            } catch (Throwable e) {
                 drop(e);
                 return FILTERING_FAILURE_MARKER;
             }
@@ -222,13 +223,13 @@ final class GuardedBodyCapture implements LoggedBodyCapture {
         }
 
         /**
-         * Reports the failure of the filter, whose body is dropped. {@link StackOverflowError} is the one
-         * {@link Error} caught: how {@code java.util.regex} fails on a payload too large for its pattern, leaving
-         * nothing behind once unwound.
+         * Reports the failure of the filter, whose body is dropped: a {@link StackOverflowError} for example, how
+         * {@code java.util.regex} fails on a payload too large for its pattern.
          *
          * @param failure The failure of the filter
          */
         private void drop(Throwable failure) {
+            throwIfFatal(failure);
             // An exception may fail to tell its cause or its stack trace: the body is dropped all the same
             safely(log, FILTER_FAILURE, () -> report(log, FILTER_FAILURE, withoutMessages(failure)));
         }

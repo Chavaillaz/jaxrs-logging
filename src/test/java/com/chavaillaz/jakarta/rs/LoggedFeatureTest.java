@@ -1441,13 +1441,18 @@ class LoggedFeatureTest extends AbstractFilterTest {
         assertEquals(1, countFailedLookUps());
     }
 
-    @Test
-    @DisplayName("Check a look-up failing for a class missing at run time does not fail the request")
-    void checkLookUpMissingClass() throws Exception {
+    static Stream<Error> lookUpErrors() {
+        return Stream.of(new NoClassDefFoundError("com/company/Settings"), new StackOverflowError());
+    }
+
+    @ParameterizedTest
+    @MethodSource("lookUpErrors")
+    @DisplayName("Check a look-up failing with an error does not fail the request")
+    void checkLookUpFailingWithError(Error error) throws Exception {
         setupTest(AnnotatedResource.class, "noBodyLogging");
 
         LoggedFeature declaring = featureDeclaring(type -> {
-            throw new NoClassDefFoundError("com/company/Settings");
+            throw error;
         });
 
         assertEquals("code=***&page=***", logRequestWithParameters(declaring.filterFor(resourceInfo)));
@@ -2053,7 +2058,8 @@ class LoggedFeatureTest extends AbstractFilterTest {
 
     /**
      * Builds a filter capturing bodies with a capture standing in for one holding more than memory (a
-     * temporary file, a pooled buffer, ...), recording whether it was given the chance to hand it back.
+     * temporary file, a pooled buffer, ...), recording whether it was given the chance to hand it back, which
+     * fails.
      *
      * @param closed The flag the capture raises once released
      * @return The filter created
@@ -2065,6 +2071,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
                     @Override
                     public void close() {
                         closed.set(true);
+                        throw new NoClassDefFoundError("com/company/Disk");
                     }
 
                 })

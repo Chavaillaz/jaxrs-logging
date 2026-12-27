@@ -224,7 +224,8 @@ public class LoggedFeature implements DynamicFeature, ContainerRequestFilter {
             // Threads logging their first requests at once may each make one: they all go on with the first
             Setup made = Setup.of(lookUpConfiguration(providers != null ? providers : injected));
             return setup.compareAndSet(null, made) ? made : requireNonNull(setup.get());
-        } catch (Exception | LinkageError e) {
+        } catch (Throwable e) {
+            LoggingGuard.throwIfFatal(e);
             // The first of these threads to fail reports it for the others
             if (next != null || nextLookUp.compareAndSet(null, now + LOOK_UP_PAUSE)) {
                 LoggingGuard.report(log, "Unable to look up the configuration of the application, the default one is used "
