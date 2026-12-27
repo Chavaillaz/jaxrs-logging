@@ -77,7 +77,15 @@ public final class CredentialNames {
             "Proxy-Authenticate",
             // The key of an Azure function, and the claims an AWS load balancer signs
             "X-Functions-Key",
-            "X-Amzn-Oidc-Data");
+            "X-Amzn-Oidc-Data",
+            // The URL of the page calling, and that of the request as a proxy received it, their query included
+            "Referer",
+            "X-Original-URL",
+            "X-Original-URI",
+            "X-Forwarded-Uri",
+            "X-Rewrite-URL",
+            "X-Envoy-Original-Path",
+            "X-WAWS-Unencoded-URL");
 
     /**
      * Query parameters whose value is masked in {@link LoggedField#REQUEST_PARAMETERS}, logged by default, and

@@ -30,6 +30,15 @@ class CredentialNamesTest {
     }
 
     @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"Referer", "X-Original-URL", "X-Original-URI", "X-Forwarded-Uri", "X-Rewrite-URL",
+            "X-Envoy-Original-Path", "X-WAWS-Unencoded-URL"})
+    @DisplayName("Check a header giving a URL is recognized, its query holding whatever the caller put there")
+    void checkUrlHeaderRecognized(String name) {
+        assertTrue(isHeader(name));
+        assertTrue(isHeader(name.toLowerCase(Locale.ROOT)));
+    }
+
+    @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"access_token", "Password", "client_secret", "X-Amz-Signature",
             "X-Amz-Security-Token", "X-Goog-Signature", "sig", "private_token", "auth", "authorization", "token",
             "refresh_token", "id_token", "id_token_hint", "passwd", "pwd", "secret", "signature", "jwt",
@@ -71,7 +80,8 @@ class CredentialNamesTest {
             "secretary", "secret_question", "passwordHint", "password_expired", "passwordless", "passport",
             "compass", "bypass", "author", "authority", "auth_time", "authorizationType", "oauth_nonce",
             "jwt_issuer", "cookieConsent", "design", "sigma", "significance", "insight", "spwdate", "X-Auth-Email",
-            "X-Amzn-Oidc-Identity", "X-Ms-Token-Aad-Expires-On", "", "_", "42"})
+            "X-Amzn-Oidc-Identity", "X-Ms-Token-Aad-Expires-On", "Referrer-Policy", "Origin", "X-Forwarded-Host",
+            "", "_", "42"})
     @DisplayName("Check an ordinary name is left alone, one that merely holds the name of a credential included")
     void checkOrdinaryNameNotRecognized(String name) {
         assertFalse(isQueryParameter(name));

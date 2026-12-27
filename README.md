@@ -343,7 +343,8 @@ servlet.
 
 Automatic mapping never copies a credential-carrying header (`Authorization`, `Cookie`, `X-Api-Key`, ...)
 into MDC, as `auto = true` is a blanket "map whatever the client sent" instruction and is otherwise an easy
-way to end up with bearer tokens and session cookies permanently stored in a log aggregator. The names
+way to end up with bearer tokens and session cookies permanently stored in a log aggregator. Neither does it copy
+a header giving a URL (`Referer`, `X-Original-URL`, ...), whose query may hold a credential as well. The names
 recognized are in [CredentialNames](src/main/java/com/chavaillaz/jakarta/rs/internal/CredentialNames.java); extend or
 restrict them with `sensitiveParameters` in the [configuration](#configuration). An explicit mapping naming a
 header is a deliberate decision and is left alone.
