@@ -1,9 +1,12 @@
 package com.chavaillaz.jakarta.rs.filter;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Arrays.asList;
+import static java.util.regex.Pattern.quote;
 import static java.util.stream.Collectors.joining;
 
 import java.util.Collection;
+import java.util.HexFormat;
 import java.util.regex.Pattern;
 
 /**
@@ -14,7 +17,8 @@ import java.util.regex.Pattern;
  * // -> grant_type=password&username=jane&password=***
  * }</pre>
  * A value equal to a masked name is left alone, as {@code grant_type=password} is above. Names are matched
- * exactly, encoded as the body carries them, and an empty value is masked too.
+ * exactly, whether the body percent-encodes some of their characters (as UTF-8) or not: browsers send
+ * {@code user[password]} as {@code user%5Bpassword%5D}. An empty value is masked too.
  */
 public class FormMaskingBodyFilter extends MaskingBodyFilter {
 
@@ -48,10 +52,26 @@ public class FormMaskingBodyFilter extends MaskingBodyFilter {
             throw new IllegalArgumentException("At least one parameter name is required to mask anything");
         }
         String names = parameters.stream()
-                .map(Pattern::quote)
+                .map(FormMaskingBodyFilter::inAnySpelling)
                 .collect(joining("|"));
         // The first group anchors the name where a parameter begins, and is kept by the replacement
         return Pattern.compile("(\\A|[&?])(?:" + names + ")=([^&]*)");
+    }
+
+    /**
+     * Builds the pattern matching the given name however a body spells it, each of its characters as it is or
+     * percent-encoded, and a space as a plus sign too.
+     *
+     * @param name The name of a form parameter
+     * @return The pattern, without any capturing group
+     */
+    private static String inAnySpelling(String name) {
+        HexFormat percentEncoded = HexFormat.of().withPrefix("%");
+        return name.codePoints()
+                .mapToObj(Character::toString)
+                .map(character -> "(?:" + quote(character) + "|(?i:" + percentEncoded.formatHex(character.getBytes(UTF_8)) + ")"
+                        + (" ".equals(character) ? "|\\+" : "") + ")")
+                .collect(joining());
     }
 
 }

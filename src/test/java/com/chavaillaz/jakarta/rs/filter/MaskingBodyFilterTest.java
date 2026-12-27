@@ -9,6 +9,8 @@ import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @DisplayName("Built-in masking body filters")
 class MaskingBodyFilterTest {
@@ -120,6 +122,28 @@ class MaskingBodyFilterTest {
                     {"password_hint":"pet name"}"""));
         }
 
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"contraseña/\uD83D\uDD11", "contrase\\u00f1a/\uD83D\uDD11", "contrase\\u00F1a\\/\\uD83D\\udd11",
+                "\\u0063ontraseña\\u002f\uD83D\uDD11"})
+        @DisplayName("Check a property is masked whichever characters of its name the body escapes")
+        void checkEscapedNameMasked(String name) {
+            // Given: a name with a character many clients escape, one PHP escapes, and one escaped as two
+            LoggedBodyFilter filter = new JsonMaskingBodyFilter("token", "contraseña/\uD83D\uDD11");
+
+            // Then
+            assertEquals("{\"" + name + "\":\"***\",\"user\":\"jane\"}",
+                    filter(filter, "{\"" + name + "\":\"hunter2\",\"user\":\"jane\"}"));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"pass\\\\u0077ord", "pass\\u0057ord", "\\u0070assword2", "\\t"})
+        @DisplayName("Check a property whose escaped name is not a masked one is left alone")
+        void checkOtherEscapedNameNotMasked(String name) {
+            // The first one is an escaped backslash followed by text, not the escape sequence of a letter
+            String body = "{\"" + name + "\":\"visible\"}";
+            assertEquals(body, filter(filter, body));
+        }
+
         @Test
         @DisplayName("Check a body without any masked property is returned untouched")
         void checkUnaffectedBodyUntouched() {
@@ -169,6 +193,23 @@ class MaskingBodyFilterTest {
         void checkEmptyValueMasked() {
             assertEquals("password=***&username=jane",
                     filter(filter, "password=&username=jane"));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"new contraseña[1]", "new+contrase%C3%B1a%5B1%5D", "new%20contrase%c3%b1a%5b1%5d",
+                "%6Eew+contraseña[%31]"})
+        @DisplayName("Check a parameter is masked whichever characters of its name the body encodes")
+        void checkEncodedNameMasked(String name) {
+            LoggedBodyFilter filter = new FormMaskingBodyFilter("password", "new contraseña[1]");
+            assertEquals("username=jane&" + name + "=***&scope=read",
+                    filter(filter, "username=jane&" + name + "=hunter2&scope=read"));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"pass%2577ord", "pass%57ord", "%70assword2", "pass+word", "pass+ord"})
+        @DisplayName("Check a parameter whose encoded name is not a masked one is left alone")
+        void checkOtherEncodedNameNotMasked(String name) {
+            assertEquals(name + "=visible", filter(filter, name + "=visible"));
         }
 
         @Test
