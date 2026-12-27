@@ -41,7 +41,6 @@
              built. The release script sets it along with the version, through versions:set -->
         <project.build.outputTimestamp>2026-12-27T00:00:00Z</project.build.outputTimestamp>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
-        <mockito.version>5.25.0</mockito.version>
         <!-- Set by the JaCoCo agent in the coverage profile, empty otherwise (see maven-surefire-plugin) -->
         <argLine/>
         <!-- Modules the tests, compiled into the module and run in it, read beyond what the module does: the
@@ -138,7 +137,7 @@
         <dependency>
             <groupId>org.mockito</groupId>
             <artifactId>mockito-junit-jupiter</artifactId>
-            <version>${mockito.version}</version>
+            <version>5.25.0</version>
             <scope>test</scope>
         </dependency>
 
@@ -228,7 +227,7 @@
                         --add-modules ${module.test.modules}
                         --add-reads ${module.test.run.reads}
                         --add-exports ${module.test.run.exports}
-                        -javaagent:${settings.localRepository}/org/mockito/mockito-core/${mockito.version}/mockito-core-${mockito.version}.jar
+                        -javaagent:${org.mockito:mockito-core:jar}
                     </argLine>
                 </configuration>
             </plugin>
@@ -237,6 +236,15 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-dependency-plugin</artifactId>
                 <version>3.11.0</version>
+                <executions>
+                    <execution>
+                        <!-- Sets a property to the path of each dependency, the one of Mockito being loaded as an
+                             agent by maven-surefire-plugin -->
+                        <goals>
+                            <goal>properties</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
 
             <plugin>
