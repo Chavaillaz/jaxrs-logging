@@ -161,10 +161,16 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
         Setup setup = feature.getSetup(providers);
         // Starts measuring the duration, and records this filter as the one logging the request
         RequestState state = RequestState.attach(requestContext, this, setup);
+        // The strategy may read the identifier from what the application put in MDC: asked before the entries of the
+        // request replace it, and once those of an earlier one are gone
+        RequestMdc.sweep();
+        // One failing costs the request its identifier, generated instead
+        String requestId = LoggingGuard.safely(log, "Unable to get the identifier of the request, a random one is used instead",
+                () -> setup.configuration().requestIdOf(requestContext), null);
         // From here on, the entries this thread carries are this request's
         setup.mdc().start(state);
 
-        putMdcFromRequest(setup, state, requestContext);
+        putMdcFromRequest(setup, state, requestId, requestContext);
         setup.mappingApplier().apply(method.mappings(), type -> parameters(requestContext, type), setup.mdc()::put);
         LoggingGuard.safely(log, "Unable to describe the request as the application asks, its own entries are left out",
                 () -> setup.configuration().mdcEntriesOf(requestContext, method.resource())
@@ -201,12 +207,10 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
      *
      * @param setup          What the feature works with
      * @param state          The state of the request received
+     * @param requestId      The identifier obtained for the request, {@code null} if there is none
      * @param requestContext The context of the request received
      */
-    private void putMdcFromRequest(Setup setup, RequestState state, ContainerRequestContext requestContext) {
-        // A strategy of the application failing costs the request its identifier, generated instead
-        String requestId = LoggingGuard.safely(log, "Unable to get the identifier of the request, a random one is used instead",
-                () -> setup.configuration().requestIdOf(requestContext), null);
+    private void putMdcFromRequest(Setup setup, RequestState state, @Nullable String requestId, ContainerRequestContext requestContext) {
         setup.describer().describe(requestContext, method.resource(), requestId, (field, value) -> {
             state.describe(field, value);
             setup.mdc().put(field, value);

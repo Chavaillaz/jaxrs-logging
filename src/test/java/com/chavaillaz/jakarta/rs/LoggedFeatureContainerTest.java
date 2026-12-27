@@ -17,6 +17,7 @@ import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.commons.lang3.StringUtils.LF;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -403,6 +404,29 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
 
         // Then
         assertEquals("{header-X-Tenant=acme}", response.getContentAsString());
+    }
+
+    @Test
+    @DisplayName("Check the identifier strategy sees the one the application put in MDC, and none of an earlier request")
+    void checkRequestIdReadFromMdc() throws Exception {
+        // Given
+        Dispatcher tracing = dispatcherWith(LoggedFeatureConfiguration.builder()
+                .requestId(request -> MDC.get("request-id"))
+                .build(), ResumedResource.class);
+
+        // When: a servlet filter puts the one of two requests of the same caller, and a third request has none, each
+        // leaving its entries on the thread
+        MDC.put("request-id", "abc-123");
+        MockHttpResponse first = serveAsynchronously(tracing, MockHttpRequest.get("/resumed"));
+        MDC.put("request-id", "abc-123");
+        MockHttpResponse second = serveAsynchronously(tracing, MockHttpRequest.get("/resumed"));
+        assertEquals("abc-123", MDC.get("request-id"));
+        MockHttpResponse third = serveAsynchronously(tracing, MockHttpRequest.get("/resumed"));
+
+        // Then
+        assertEquals("abc-123", first.getOutputHeaders().getFirst(REQUEST_ID_HEADER));
+        assertEquals("abc-123", second.getOutputHeaders().getFirst(REQUEST_ID_HEADER));
+        assertNotEquals("abc-123", third.getOutputHeaders().getFirst(REQUEST_ID_HEADER));
     }
 
     @ParameterizedTest(name = "{0}")

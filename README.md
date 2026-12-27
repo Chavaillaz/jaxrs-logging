@@ -693,7 +693,8 @@ with `LoggedFeatureConfiguration.builder()`:
   (the `Received ...` and `Processed ...` lines show it all the same).
 * **requestIdHeader**: Header the request identifier is read from and returned in (`X-Request-ID` by default).
 * **requestId**: How the request identifier is obtained, for example to always generate it server-side
-  when the callers are untrusted.
+  when the callers are untrusted, or to read the one a servlet filter put in MDC, which the entry of the library
+  replaces.
 * **withoutReturnedRequestId**: Stops returning the request identifier to the caller.
 * **sensitiveParameters**: Parameters whose value is kept out of the logs (credential names by default, see
   [Credentials in query parameters](#credentials-in-query-parameters)).
