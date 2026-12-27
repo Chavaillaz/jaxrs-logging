@@ -39,6 +39,8 @@ import jakarta.ws.rs.ext.ReaderInterceptorContext;
 import jakarta.ws.rs.ext.WriterInterceptor;
 import jakarta.ws.rs.ext.WriterInterceptorContext;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.Reader;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.util.LinkedHashSet;
@@ -631,7 +633,8 @@ public final class LoggedClientFeature implements Feature {
     /**
      * Captures and logs the response body as the calling code reads the entity, never if it does not. A
      * buffered entity read again is not logged again (see {@link #RESPONSE_BODY_LOGGED_PROPERTY}), and one read
-     * as a stream is logged once the calling code read it to its end, or closed it.
+     * as a stream is logged once the calling code read it to its end, or closed it. Any other is logged as far as its
+     * provider read it.
      *
      * @param context The context of the entity being read
      * @return The entity read
@@ -650,8 +653,11 @@ public final class LoggedClientFeature implements Feature {
                         LF,
                         body));
             }
-        }, handOver -> {
-            // Nothing marks the end of a call: a response read as a stream is logged once that stream ends
+        }, (entity, handOver) -> {
+            // Nothing marks the end of a call: only a response read as a stream is waited for, until that stream ends
+            if (!(entity instanceof InputStream || entity instanceof Reader)) {
+                handOver.run();
+            }
         });
     }
 

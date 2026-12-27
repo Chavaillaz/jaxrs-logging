@@ -10,7 +10,7 @@ import java.io.OutputStream;
  * Input stream copying each byte of the entity stream it wraps to a capture exactly once, however it is read:
  * bytes read again after {@link #reset()} are not copied twice, and bytes skipped are read, as
  * {@link InputStream#skip(long)} does, so they reach the capture too. It tells when the body ended - read to its
- * end, or closed - for the body of an entity read as a stream to be handed over then.
+ * end, or closed - for a body still read once its provider returned to be handed over then.
  */
 final class CapturingInputStream extends InputStream {
 
@@ -50,6 +50,23 @@ final class CapturingInputStream extends InputStream {
         this.in = in;
         this.capture = capture;
         this.ending = ending;
+    }
+
+    /**
+     * Indicates whether the whole body is left to read: none of it was read, or {@link #reset()} moved back to its
+     * start.
+     *
+     * @return {@code true} if the next byte read is the first one of the body, {@code false} otherwise
+     */
+    boolean isAtStart() {
+        return position == 0;
+    }
+
+    /**
+     * Ends the body where its reading stopped, for whoever knows that nothing more of it is to be read.
+     */
+    void end() {
+        ending.run();
     }
 
     @Override

@@ -3,7 +3,9 @@ package com.chavaillaz.jakarta.rs.internal;
 import static java.io.OutputStream.nullOutputStream;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
@@ -122,6 +124,23 @@ class CapturingInputStreamTest {
         // Then
         assertEquals(BODY, read);
         assertEquals(BODY, captured());
+    }
+
+    @Test
+    @DisplayName("Check the whole body is told left to read as long as nobody did more than peeking at it")
+    void checkWholeBodyLeftToRead() throws IOException {
+        // Given
+        CapturingInputStream stream = new CapturingInputStream(entity(), capture, endings::incrementAndGet);
+
+        // When
+        stream.mark(1);
+        stream.read();
+        stream.reset();
+
+        // Then
+        assertTrue(stream.isAtStart());
+        stream.read();
+        assertFalse(stream.isAtStart());
     }
 
     @Test

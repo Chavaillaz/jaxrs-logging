@@ -54,11 +54,12 @@ register it. The library runs on these, smoke-tested with the same resources on 
 | Apache CXF 4.2  | CXF (Jakarta REST 4.0)                    | Given to the `JAXRSServerFactoryBean`                |
 
 Quarkus and CXF answer an exception no `ExceptionMapper` handles outside of JAX-RS, so the request failing with
-it is not logged as `Processed ...`, which an `ExceptionMapper<Throwable>` of the application avoids. Jersey
-serves a `HEAD` request as a `GET` one, which is how it is logged. CXF builds the sub-resource a locator returns
-when it is first requested, out of reach of `LoggedFeature`, a JAX-RS dynamic feature, unless it resolves it
-statically from the class the locator declares it returns: `setStaticSubresourceResolution(true)` on the
-`JAXRSServerFactoryBean`, or `jaxrs.static.subresources` set to `true` for its servlet.
+it is not logged as `Processed ...`, nor as `Received ...` if its method reads the body itself, which an
+`ExceptionMapper<Throwable>` of the application avoids. Jersey serves a `HEAD` request as a `GET` one, which is
+how it is logged. CXF builds the sub-resource a locator returns when it is first requested, out of reach of
+`LoggedFeature`, a JAX-RS dynamic feature, unless it resolves it statically from the class the locator declares it
+returns: `setStaticSubresourceResolution(true)` on the `JAXRSServerFactoryBean`, or `jaxrs.static.subresources`
+set to `true` for its servlet.
 
 Quarkus REST shows the library nothing of a response streamed from a `Multi` or through a `SseEventSink`: such
 a request is not logged as `Processed ...`, and its identifier is not returned. CXF describes the response of a
@@ -207,10 +208,12 @@ actually sent or received. `limit = -1` removes the limit, at the risk of perfor
 is then cut the same way where the heap has no room for more of it, and one too large to be rendered with the
 memory left is left out of the logs: logging it fails neither way the request it only observes.
 
-A body is captured while its entity is read or written, which a resource method taking it as a stream (an
-`InputStream` or a `Reader` parameter) does once the providers are done with it: such a body is logged once the
-method read it to its end or closed it, and at the latest once the request is answered, as far as the method
-read it. Like any other body, it is captured up to the `limit`.
+A body is captured while its entity is read or written. Some parameters leave the reading to the resource method,
+an `InputStream`, a `Reader`, a `Source` or the `MappingIterator` of Jackson for example: such a request is logged
+as received once it is answered, with its body as far as the method read it and, like any other, up to the `limit`.
+
+Only Jersey reads a form with its providers for `@FormParam` parameters. On the other runtimes, its body is not
+logged unless the method takes the form as its entity, a `MultivaluedMap<String, String>` for example.
 
 Whether a request has a body is decided from its headers, as some runtimes only know once they received it. A
 request announcing none is logged as received at once, any other with its body once read, or without it once
@@ -594,9 +597,10 @@ two: the response body is only available if/when the calling code actually reads
 may happen after (or not at all after) the `Called ...` line, so there is no single point to merge them into,
 unlike the server-side filter.
 A response read as a stream (`readEntity(InputStream.class)`) is read once the providers are done with it,
-and its body logged once the calling code read that stream to its end, or closed it. As on the server side, a
-body is cut at 64 KiB by default, which `bodyLimit` changes, and captured in memory unless `bodyCapture` says
-otherwise.
+and its body logged once the calling code read that stream to its end, or closed it. Read as anything else, it is
+logged as far as its provider read it, so not whole for a `Source` or a `MappingIterator`, which the calling code
+goes on reading. As on the server side, a body is cut at 64 KiB by default, which `bodyLimit` changes, and
+captured in memory unless `bodyCapture` says otherwise.
 
 For the same reason, only logging the body as a new log line is supported, not adding it to MDC: on the server
 side, `@LoggedBody(MDC)` works because a request has a single, well-defined point at which it is known to be

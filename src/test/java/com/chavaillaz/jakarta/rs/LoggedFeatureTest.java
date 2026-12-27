@@ -594,7 +594,8 @@ class LoggedFeatureTest extends AbstractFilterTest {
     @DisplayName("Check a request body the message body reader peeks at is logged as it was received")
     void checkPeekedRequestBodyLoggedAsReceived() throws Exception {
         // A reader checking for an empty entity marks the stream, reads its first byte and resets the stream
-        // before reading it for good: a plain tee copies that first byte to the capture twice
+        // before reading it for good, to its last byte but not to its end: a plain tee copies that first byte to
+        // the capture twice
         setupTest(AnnotatedResource.class, "bodyAsLog");
 
         // Given
@@ -606,7 +607,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
             stream.mark(1);
             stream.read();
             stream.reset();
-            stream.readAllBytes();
+            stream.read(new byte[INPUT.length()]);
         }));
 
         // Then

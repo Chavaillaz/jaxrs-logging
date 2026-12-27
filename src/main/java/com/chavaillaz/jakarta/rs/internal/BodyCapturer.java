@@ -12,8 +12,10 @@ import java.io.InputStream;
 import java.io.Reader;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
+import javax.xml.transform.Source;
 
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -74,50 +76,51 @@ public final class BodyCapturer {
 
     /**
      * Reads the entity of the given context, capturing its body if the configuration logs it: handed over once
-     * read, or once its stream ends for an entity read as a stream ({@link InputStream} or {@link Reader}). The
-     * handing over of a stream is given to the caller too, to run once the exchange is done, handing over as
-     * much of the body as was read.
+     * read, or once its stream ends for an entity whose body may still be read by whoever gets it: one to be closed,
+     * as an {@link InputStream}, a {@link Reader} or the {@code MappingIterator} of Jackson, a {@link Source}, and any
+     * other whose provider read nothing. The handing over is given to the caller too then, to run once the exchange is
+     * done, handing over as much of the body as was read.
      *
      * @param context       The context of the entity being read
      * @param configuration The body logging configuration of the entity
      * @param handler       What to do with the body captured, which is {@code null} when its capture failed
-     * @param streamed      What to do with the handing over of a body read as a stream, which runs once,
-     *                      whatever runs it first
+     * @param streamed      What to do with an entity whose body may still be read, and with the handing over of
+     *                      that body, which runs once, whatever runs it first
      * @return The entity read
      * @throws IOException             if an IO error arises while reading the entity
      * @throws WebApplicationException if the entity cannot be read
      */
-    public @Nullable Object read(ReaderInterceptorContext context, LoggedBodyConfiguration configuration, Consumer<@Nullable String> handler, Consumer<Runnable> streamed) throws IOException, WebApplicationException {
+    public @Nullable Object read(ReaderInterceptorContext context, LoggedBodyConfiguration configuration, Consumer<@Nullable String> handler, BiConsumer<@Nullable Object, Runnable> streamed) throws IOException, WebApplicationException {
         if (!configuration.isActive()) {
             return context.proceed();
         }
 
         // Made along with the capture it hands over, and run by whichever of the end of the stream, the end of
         // the read and the end of the exchange gets there first
-        AtomicReference<@Nullable Runnable> handingOver = new AtomicReference<>();
+        AtomicReference<@Nullable CapturingInputStream> capturing = new AtomicReference<>();
         LoggedBodyCapture capture = start(configuration, started -> {
             Runnable handOver = once(() -> end(started, configuration, context, handler));
-            handingOver.set(handOver);
-            context.setInputStream(new CapturingInputStream(context.getInputStream(), started.getSink(), handOver));
+            capturing.set(new CapturingInputStream(context.getInputStream(), started.getSink(), handOver));
+            context.setInputStream(capturing.get());
         });
-        Runnable handOver = handingOver.get();
-        if (capture == null || handOver == null) {
+        CapturingInputStream input = capturing.get();
+        if (capture == null || input == null) {
             return context.proceed();
         }
 
         boolean streaming = false;
         try {
             Object entity = context.proceed();
-            streaming = entity instanceof InputStream || entity instanceof Reader;
+            streaming = entity instanceof AutoCloseable || entity instanceof Source || input.isAtStart();
             if (streaming) {
-                streamed.accept(handOver);
+                streamed.accept(entity, input::end);
             }
             return entity;
         } finally {
             // Hands over whatever was captured even if reading the entity failed (a malformed payload), so
             // a deserialization error does not leave the body out of the logs
             if (!streaming) {
-                handOver.run();
+                input.end();
             }
         }
     }

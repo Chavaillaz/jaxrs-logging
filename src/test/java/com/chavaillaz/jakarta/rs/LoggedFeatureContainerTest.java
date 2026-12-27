@@ -15,6 +15,7 @@ import static com.chavaillaz.jakarta.rs.RequestState.START_PROPERTY;
 import static jakarta.ws.rs.RuntimeType.SERVER;
 import static jakarta.ws.rs.core.MediaType.SERVER_SENT_EVENTS;
 import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN;
+import static jakarta.ws.rs.core.MediaType.TEXT_XML;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.TimeUnit.MINUTES;
 import static org.apache.commons.lang3.StringUtils.LF;
@@ -45,28 +46,39 @@ import jakarta.ws.rs.container.Suspended;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Feature;
 import jakarta.ws.rs.core.FeatureContext;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.ws.rs.ext.ContextResolver;
 import jakarta.ws.rs.ext.ExceptionMapper;
+import jakarta.ws.rs.ext.MessageBodyReader;
 import jakarta.ws.rs.ext.Provider;
 import jakarta.ws.rs.sse.Sse;
 import jakarta.ws.rs.sse.SseEventSink;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.PushbackInputStream;
 import java.io.Reader;
+import java.io.StreamTokenizer;
+import java.lang.annotation.Annotation;
+import java.lang.reflect.Type;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Scanner;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
+import javax.xml.transform.Source;
+import javax.xml.transform.stream.StreamSource;
 
 import org.apache.logging.log4j.core.LogEvent;
 import org.jboss.resteasy.core.SynchronousDispatcher;
@@ -109,6 +121,7 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         dispatcher = MockDispatcherFactory.createDispatcher();
         dispatcher.getProviderFactory().registerProvider(LoggedFeature.class);
         dispatcher.getProviderFactory().registerProvider(RejectingFilter.class);
+        dispatcher.getProviderFactory().registerProvider(ParsingReader.class);
         dispatcher.getRegistry().addPerRequestResource(ArticleResource.class);
         dispatcher.getRegistry().addPerRequestResource(NoteResource.class);
         dispatcher.getRegistry().addPerRequestResource(DraftResource.class);
@@ -620,6 +633,23 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         assertEquals("Received POST /upload/text" + LF + "hello", received().getMessage().getFormattedMessage());
     }
 
+    @ParameterizedTest
+    @CsvSource({"source, text/xml", "document, text/xml", "words, text/plain", "tokens, text/plain"})
+    @DisplayName("Check a body the resource goes on reading after the provider of its entity is logged whole")
+    void checkBodyReadAfterProviderLogged(String path, String mediaType) throws Exception {
+        // Given: more than the provider reads by itself
+        String body = "word ".repeat(1_000);
+
+        // When
+        MockHttpResponse response = invoke(MockHttpRequest.post("/upload/" + path)
+                .contentType(mediaType)
+                .content(body.getBytes(UTF_8)));
+
+        // Then
+        assertEquals("words 1000", response.getContentAsString());
+        assertEquals("Received POST /upload/" + path + LF + body, received().getMessage().getFormattedMessage());
+    }
+
     @Test
     @DisplayName("Check a request is logged in full and at the level of its status whatever MDC leaves out")
     void checkLinesIndependentOfMdcFields() throws Exception {
@@ -909,6 +939,68 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
             try (upload) {
                 return "text " + upload.read();
             }
+        }
+
+        @POST
+        @Path("/source")
+        @Consumes(TEXT_XML)
+        @Produces(TEXT_PLAIN)
+        public String source(Source upload) {
+            return words(new Scanner(((StreamSource) upload).getInputStream(), UTF_8));
+        }
+
+        @POST
+        @Path("/document")
+        @Consumes(TEXT_XML)
+        @Produces(TEXT_PLAIN)
+        public String document(StreamSource upload) {
+            return source(upload);
+        }
+
+        @POST
+        @Path("/words")
+        @Consumes(TEXT_PLAIN)
+        @Produces(TEXT_PLAIN)
+        public String words(Scanner upload) {
+            return "words " + upload.tokens().count();
+        }
+
+        @POST
+        @Path("/tokens")
+        @Consumes(TEXT_PLAIN)
+        @Produces(TEXT_PLAIN)
+        public String tokens(StreamTokenizer upload) throws IOException {
+            int words = 0;
+            while (upload.nextToken() != StreamTokenizer.TT_EOF) {
+                words++;
+            }
+            return "words " + words;
+        }
+
+    }
+
+    /**
+     * Gives an entity having read its first characters only, as a parser does: Apache CXF for a {@link Source},
+     * Jackson for a {@code MappingIterator}. A {@link StreamTokenizer} is given having read none, which is all that
+     * tells it from an entity read already.
+     */
+    @Provider
+    @Consumes({TEXT_PLAIN, TEXT_XML})
+    public static class ParsingReader implements MessageBodyReader<Object> {
+
+        @Override
+        public boolean isReadable(Class<?> type, Type genericType, Annotation[] annotations, MediaType mediaType) {
+            return List.of(Scanner.class, StreamSource.class, StreamTokenizer.class).contains(type);
+        }
+
+        @Override
+        public Object readFrom(Class<Object> type, Type genericType, Annotation[] annotations, MediaType mediaType, MultivaluedMap<String, String> httpHeaders, InputStream entityStream) throws IOException {
+            if (type.equals(StreamTokenizer.class)) {
+                return new StreamTokenizer(new InputStreamReader(entityStream, UTF_8));
+            }
+            PushbackInputStream started = new PushbackInputStream(entityStream);
+            started.unread(started.read());
+            return type.equals(Scanner.class) ? new Scanner(started, UTF_8) : new StreamSource(started);
         }
 
     }
