@@ -161,7 +161,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
      */
     private void start(ContainerRequestContext requestContext) {
         Setup setup = feature.getSetup(providers);
-        // Starts measuring the duration, and records this filter as the one logging the request
+        // Records this filter as the one logging the request
         RequestState state = RequestState.attach(requestContext, this, setup);
         // The strategy may read the identifier from what the application put in MDC: asked before the entries of the
         // request replace it, and once those of an earlier one are gone
@@ -338,7 +338,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
     /**
      * Gets the state of the given request if this filter logs it, starting the request first when no request
      * filter did: a filter running earlier aborted it, which skips the remaining request filters but not the
-     * response filters. Its duration counts from here then.
+     * response filters.
      *
      * @param requestContext The context of the request received
      * @return The state of the request, {@code null} if another filter logs it, or starting it failed

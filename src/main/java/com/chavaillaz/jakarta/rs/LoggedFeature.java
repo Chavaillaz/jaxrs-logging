@@ -53,7 +53,7 @@ import com.chavaillaz.jakarta.rs.internal.LoggingGuard;
  * <p>
  * The feature is also the first filter of every request, before the runtime matches it: what a request logged
  * earlier may have left on the thread is removed there, so no line of the next one carries it, not even when that
- * one is not logged, or matches no resource method.
+ * one is not logged, or matches no resource method. The duration of a request is measured from there as well.
  * <p>
  * It is configured through a {@code ContextResolver<LoggedFeatureConfiguration>} of the application (see
  * {@link LoggedFeatureConfiguration}), or constructed with its configuration by an application registering its
@@ -173,7 +173,7 @@ public class LoggedFeature implements DynamicFeature, ContainerRequestFilter {
      * <p>
      * Removes from the thread serving the request what one logged earlier may have left there: one completed on
      * another thread, or one whose completion the runtime never reached, as Apache CXF answering an exception no
-     * mapper handles.
+     * mapper handles. The duration of the request is measured from here.
      */
     @Override
     public void filter(ContainerRequestContext requestContext) {
@@ -182,6 +182,7 @@ public class LoggedFeature implements DynamicFeature, ContainerRequestFilter {
             // subclass that is not annotated as this class runs once it is matched
             if (RequestState.find(requestContext) == null) {
                 RequestMdc.sweep();
+                RequestState.recordStart(requestContext);
             }
         });
     }

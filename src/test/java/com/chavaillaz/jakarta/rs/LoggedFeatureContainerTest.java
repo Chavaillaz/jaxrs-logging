@@ -11,10 +11,12 @@ import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_URI;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_STATUS;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.HEADER;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
+import static com.chavaillaz.jakarta.rs.RequestState.START_PROPERTY;
 import static jakarta.ws.rs.RuntimeType.SERVER;
 import static jakarta.ws.rs.core.MediaType.SERVER_SENT_EVENTS;
 import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.util.concurrent.TimeUnit.MINUTES;
 import static org.apache.commons.lang3.StringUtils.LF;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -274,6 +276,26 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         assertEquals(Level.WARN.name(), event.getLevel().name());
         assertEquals("GET", event.getContextData().getValue("request-method"));
         assertEquals("/article", event.getContextData().getValue("request-uri"));
+    }
+
+    @ParameterizedTest(name = "rejected: {0}")
+    @ValueSource(booleans = {false, true})
+    @DisplayName("Check the duration of a request covers the filters running before this one, whether they reject it or not")
+    void checkDurationCoversEarlierFilters(boolean rejected) throws Exception {
+        // Given
+        dispatcher.getProviderFactory().registerProvider(SlowFilter.class);
+        MockHttpRequest request = MockHttpRequest.get("/article");
+        if (rejected) {
+            request.header("X-Reject", "true");
+        }
+
+        // When
+        MockHttpResponse response = invoke(request);
+
+        // Then
+        assertEquals(rejected ? 401 : 200, response.getStatus());
+        long duration = Long.parseLong(processed().getContextData().getValue("duration"));
+        assertTrue(duration >= 60_000 && duration < 120_000, () -> "Duration: " + duration);
     }
 
     @Test
@@ -1330,6 +1352,21 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
     @PreMatching
     @Priority(Integer.MIN_VALUE)
     public static class AnnotatedFeature extends LoggedFeature {
+
+    }
+
+    /**
+     * Stands in for a filter taking a minute before any other, moving back by as much the moment the request started.
+     */
+    @Priority(1)
+    public static class SlowFilter implements ContainerRequestFilter {
+
+        @Override
+        public void filter(ContainerRequestContext requestContext) {
+            if (requestContext.getProperty(START_PROPERTY) instanceof Long start) {
+                requestContext.setProperty(START_PROPERTY, start - MINUTES.toNanos(1));
+            }
+        }
 
     }
 
