@@ -7,12 +7,14 @@ import static com.chavaillaz.jakarta.rs.internal.BodyCapturer.FILTER_FAILURE;
 import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN_TYPE;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.commons.lang3.exception.ExceptionUtils.getStackTrace;
+import static org.apache.commons.lang3.exception.ExceptionUtils.rethrow;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.Mockito.mock;
 
 import jakarta.ws.rs.core.MediaType;
@@ -21,11 +23,13 @@ import java.io.OutputStream;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -52,11 +56,13 @@ class GuardedBodyCaptureTest extends AbstractFilterTest {
     static final class FailingSink extends OutputStream {
 
         final Operation failing;
+        final Throwable failure;
         boolean failed;
         int callsAfterFailure;
 
-        FailingSink(Operation failing) {
+        FailingSink(Operation failing, Throwable failure) {
             this.failing = failing;
+            this.failure = failure;
         }
 
         void check(Operation operation) throws IOException {
@@ -65,7 +71,7 @@ class GuardedBodyCaptureTest extends AbstractFilterTest {
             }
             if (operation == failing) {
                 failed = true;
-                throw new IOException("No space left on device");
+                rethrow(failure);
             }
         }
 
@@ -102,12 +108,18 @@ class GuardedBodyCaptureTest extends AbstractFilterTest {
                 .count();
     }
 
+    static Stream<Arguments> sinkFailures() {
+        return Stream.of(Operation.values()).flatMap(operation -> Stream.of(
+                arguments(operation, new IOException("No space left on device")),
+                arguments(operation, new NoClassDefFoundError("com/company/Disk"))));
+    }
+
     @ParameterizedTest
-    @EnumSource(Operation.class)
+    @MethodSource("sinkFailures")
     @DisplayName("Check a sink failing is reported once, then left alone, and what it captured left out")
-    void checkFailingSink(Operation operation) {
+    void checkFailingSink(Operation operation, Throwable failure) {
         // Given
-        FailingSink sink = new FailingSink(operation);
+        FailingSink sink = new FailingSink(operation, failure);
         GuardedBodyCapture capture = new GuardedBodyCapture(new DelegatingBodyCapture(NO_LIMIT) {
 
             @Override
@@ -221,9 +233,14 @@ class GuardedBodyCaptureTest extends AbstractFilterTest {
         assertEquals(0, reports(CAPTURE_FAILURE));
     }
 
-    @Test
+    static Stream<Throwable> filterFailures() {
+        return Stream.of(new IllegalStateException("Filter bug"), new NoClassDefFoundError("com/company/Parser"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("filterFailures")
     @DisplayName("Check a filter that throws drops the body instead of leaking it unfiltered, and is reported")
-    void checkFailingFilterDropsBody() throws IOException {
+    void checkFailingFilterDropsBody(Throwable failure) throws IOException {
         // A filter is a "this must never reach the logs" instruction, so a filter that threw halfway
         // through must not result in the raw payload being written: what it was redacting is precisely
         // what must not appear
@@ -232,9 +249,7 @@ class GuardedBodyCaptureTest extends AbstractFilterTest {
 
         // When: a broken filter breaking the request it was only meant to be logging is the one outcome this
         // must never have
-        String result = assertDoesNotThrow(() -> capture.getContent(List.of(body -> {
-            throw new IllegalStateException("Filter bug");
-        }), TEXT_PLAIN_TYPE));
+        String result = assertDoesNotThrow(() -> capture.getContent(List.of(body -> rethrow(failure)), TEXT_PLAIN_TYPE));
 
         // Then
         assertEquals(FILTERING_FAILURE_MARKER, result);
@@ -321,9 +336,10 @@ class GuardedBodyCaptureTest extends AbstractFilterTest {
         assertEquals(0, applied.get());
     }
 
-    @Test
+    @ParameterizedTest
+    @MethodSource("filterFailures")
     @DisplayName("Check a capture filtering in place drops the body a filter fails on as well")
-    void checkFailingFilterInPlaceDropsBody() {
+    void checkFailingFilterInPlaceDropsBody(Throwable failure) {
         // Given: a capture of the application calling filter(StringBuilder) rather than apply(CharSequence)
         GuardedBodyCapture capture = new GuardedBodyCapture(new LoggedBodyCapture() {
 
@@ -345,7 +361,7 @@ class GuardedBodyCaptureTest extends AbstractFilterTest {
         AtomicInteger applied = new AtomicInteger();
         String result = assertDoesNotThrow(() -> capture.getContent(List.of(body -> {
             body.setLength(5);
-            throw new IllegalStateException("Filter bug");
+            rethrow(failure);
         }, body -> {
             applied.incrementAndGet();
             body.append(" rewritten");

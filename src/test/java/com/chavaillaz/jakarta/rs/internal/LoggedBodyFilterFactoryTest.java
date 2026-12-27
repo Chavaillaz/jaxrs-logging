@@ -12,6 +12,8 @@ import java.util.List;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -123,13 +125,13 @@ class LoggedBodyFilterFactoryTest extends AbstractFilterTest {
         assertEquals(FILTERING_FAILURE_MARKER, result);
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(classes = {BrokenClassBodyFilter.class, BrokenByErrorBodyFilter.class})
     @DisplayName("Check a body filter whose class fails to initialize is cached as failed rather than failing the caller")
-    void checkFailedClassInitializationIsCachedAsFailed() {
+    void checkFailedClassInitializationIsCachedAsFailed(Class<? extends LoggedBodyFilter> type) {
         // A static initializer that throws - a pattern constant that does not compile - fails with an Error
         // rather than an Exception, the first time and every time after, which escaped every guard between
         // the filter and the exchange and failed every request to the resources declaring it
-        Class<BrokenClassBodyFilter> type = BrokenClassBodyFilter.class;
 
         // When
         LoggedBodyFilter first = assertDoesNotThrow(() -> factory.getInstance(type));
@@ -146,6 +148,24 @@ class LoggedBodyFilterFactoryTest extends AbstractFilterTest {
 
         private static Object fail() {
             throw new IllegalStateException("Broken static initializer");
+        }
+
+        @Override
+        public void filter(StringBuilder body) {
+            // Never reached, the class never initializes
+        }
+
+    }
+
+    /**
+     * Fails with an error, which the JVM throws as it is, while it wraps an exception into a {@link LinkageError}.
+     */
+    public static class BrokenByErrorBodyFilter implements LoggedBodyFilter {
+
+        private static final Object BROKEN = fail();
+
+        private static Object fail() {
+            throw new AssertionError("Broken static initializer");
         }
 
         @Override

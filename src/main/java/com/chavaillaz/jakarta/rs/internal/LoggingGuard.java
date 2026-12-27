@@ -8,7 +8,8 @@ import org.slf4j.Logger;
 /**
  * Reports and swallows the failures of logging, so logging an exchange is never the reason it fails: thrown from
  * the {@code finally} block logging an exchange, an exception would replace the one it failed with, or turn a good
- * response into a 500.
+ * response into a 500. So would an {@link Error}, as a callback of the application recursing without end or missing a
+ * class throws: only one the JVM may not recover from goes through, see {@link #throwIfFatal(Throwable)}.
  */
 public final class LoggingGuard {
 
@@ -26,7 +27,8 @@ public final class LoggingGuard {
     public static void safely(Logger log, String message, Runnable action) {
         try {
             action.run();
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            throwIfFatal(e);
             report(log, message, e);
         }
     }
@@ -45,7 +47,8 @@ public final class LoggingGuard {
     public static <T extends @Nullable Object> T safely(Logger log, String message, Supplier<T> action, T fallback) {
         try {
             return action.get();
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            throwIfFatal(e);
             report(log, message, e);
             return fallback;
         }
@@ -61,8 +64,21 @@ public final class LoggingGuard {
     public static void report(Logger log, String message, Throwable failure) {
         try {
             log.error(message, failure);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             // Nothing left to report it with: reporting must not be the thing that breaks the exchange
+            throwIfFatal(ignored);
+        }
+    }
+
+    /**
+     * Throws the given failure again if the JVM may not recover from it, its memory running out for example, which
+     * logging must not hide. A {@link StackOverflowError} leaves nothing behind once the stack unwound.
+     *
+     * @param failure The failure caught
+     */
+    public static void throwIfFatal(Throwable failure) {
+        if (failure instanceof VirtualMachineError fatal && !(failure instanceof StackOverflowError)) {
+            throw fatal;
         }
     }
 

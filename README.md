@@ -501,9 +501,10 @@ filter class that cannot be instantiated (a constructor or class that is not `pu
 is not `static`, ...): the failure is reported once, and every body it was declared for is dropped rather
 than logged unredacted.
 
-More generally, nothing this library does while logging is allowed to fail a request: capture, filtering and
-log writing all run inside a `finally` block, where a thrown exception would otherwise replace the exception
-the exchange actually failed with (or turn a good response into a 500).
+More generally, nothing this library does while logging is allowed to fail a request, the callbacks of the
+application included: capture, filtering and log writing all run inside a `finally` block, where a thrown
+exception would otherwise replace the exception the exchange actually failed with (or turn a good response into
+a 500). Only an error the JVM may not recover from goes through, such as an `OutOfMemoryError` of `mdcEntries`.
 
 ## Annotation resolution
 
