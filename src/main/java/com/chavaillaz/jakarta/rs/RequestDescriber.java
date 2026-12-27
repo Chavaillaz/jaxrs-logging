@@ -16,6 +16,7 @@ import static java.lang.Character.isLetterOrDigit;
 import static java.lang.Character.isSpaceChar;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Map.Entry.comparingByKey;
+import static java.util.Objects.requireNonNullElse;
 import static java.util.stream.Collectors.joining;
 import static org.apache.commons.lang3.StringUtils.EMPTY;
 import static org.apache.commons.lang3.StringUtils.containsNone;
@@ -360,7 +361,8 @@ final class RequestDescriber {
                 .sorted(comparingByKey())
                 .map(entry -> escape(entry.getKey(), NAME_SEPARATORS) + "=" + (sensitive.test(QUERY, entry.getKey())
                         ? DEFAULT_MASK
-                        : entry.getValue().stream().map(value -> escape(value, VALUE_SEPARATORS)).collect(joining(","))))
+                        // Apache CXF gives null for a parameter sent without a value, which would read as this text
+                        : entry.getValue().stream().map(value -> escape(requireNonNullElse(value, EMPTY), VALUE_SEPARATORS)).collect(joining(","))))
                 .collect(joining("&"));
     }
 
