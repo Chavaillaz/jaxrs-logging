@@ -20,9 +20,9 @@ import com.chavaillaz.jakarta.rs.filter.LoggedBodyFilter;
  * Logs the bodies of the requests of a resource, or of their responses, and activates the logging of its
  * requests as {@link Logged} does. Declared on its own, once or repeated, or inside {@link Logged}.
  * <p>
- * A body is captured while its entity is read or written. One the resource method reads as a stream - an
- * {@code InputStream} or a {@code Reader} parameter - is logged once the method read it to its end or closed
- * it, and at the latest once the request is answered, as far as the method read it.
+ * A body is captured while its entity is read or written. One the resource method reads itself, from an
+ * {@code InputStream}, a {@code Reader} or a {@code Source} parameter for example, is logged once the request is
+ * answered, as far as the method read it.
  */
 @Documented
 @Retention(RUNTIME)

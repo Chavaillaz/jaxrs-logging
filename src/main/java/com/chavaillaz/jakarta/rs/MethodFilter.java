@@ -260,7 +260,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
      * {@inheritDoc}
      * <p>
      * Logs the request as received with its body once read, even when reading it failed. A body the resource
-     * method reads as a stream, or never reads, is logged by the response filter instead.
+     * method reads by itself, or never reads, is logged by the response filter instead.
      */
     @Override
     public @Nullable Object aroundReadFrom(ReaderInterceptorContext context) throws IOException, WebApplicationException {
@@ -279,7 +279,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
 
     /**
      * Captures the request body while the entity is read, for {@link #aroundReadFrom} to log. A body the
-     * resource method reads as a stream is handed over once the stream ends, or once the request is answered
+     * resource method reads by itself is handed over once its stream ends, or once the request is answered
      * (see {@link RequestState#endStreamedRequestBody()}).
      *
      * @param context The context of the entity being read
@@ -290,7 +290,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
      */
     @Nullable Object captureRequestBody(ReaderInterceptorContext context, RequestState state) throws IOException, WebApplicationException {
         return state.getSetup().bodyCapturer().read(context, captureConfiguration(state, method.requestBody()),
-                state::setRequestBody, state::setStreamedRequestBody);
+                state::setRequestBody, (entity, handOver) -> state.setStreamedRequestBody(handOver));
     }
 
     /**
@@ -367,7 +367,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
             // running later may change it from another thread, which would leave this one with the former status
             state.setStatus(responseContext.getStatus());
 
-            // A request whose resource method read its entity as a stream, or never read it, is logged now, with
+            // A request whose resource method read its body by itself, or never read it, is logged now, with
             // as much of its body as the method read
             state.endStreamedRequestBody();
             if (method.requestBody().logs(LOG)) {

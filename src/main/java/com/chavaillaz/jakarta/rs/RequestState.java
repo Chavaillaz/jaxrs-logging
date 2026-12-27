@@ -134,8 +134,8 @@ final class RequestState {
     private volatile @Nullable String responseBody;
 
     /**
-     * Handing over of the request body the resource method reads as a stream, which sets
-     * {@link #requestBody} once the stream ends, or once this runs it, whichever comes first.
+     * Handing over of the request body the resource method reads by itself, which sets
+     * {@link #requestBody} once its stream ends, or once this runs it, whichever comes first.
      */
     private volatile @Nullable Runnable streamedRequestBody;
 
@@ -411,7 +411,7 @@ final class RequestState {
     }
 
     /**
-     * Records the handing over of the request body the resource method reads as a stream, see
+     * Records the handing over of the request body the resource method reads by itself, see
      * {@link #streamedRequestBody}.
      *
      * @param handOver The handing over of the request body, which runs once, whatever runs it first
@@ -421,7 +421,7 @@ final class RequestState {
     }
 
     /**
-     * Has the request body the resource method reads as a stream handed over, as far as it read it, if the
+     * Has the request body the resource method reads by itself handed over, as far as it read it, if its
      * stream has not ended already: its request is being answered, and the lines logging it are due.
      */
     void endStreamedRequestBody() {

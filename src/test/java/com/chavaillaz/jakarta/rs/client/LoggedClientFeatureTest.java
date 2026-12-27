@@ -46,16 +46,20 @@ import jakarta.ws.rs.ext.ReaderInterceptor;
 import jakarta.ws.rs.ext.ReaderInterceptorContext;
 import jakarta.ws.rs.ext.WriterInterceptor;
 import jakarta.ws.rs.ext.WriterInterceptorContext;
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.Reader;
 import java.lang.reflect.Modifier;
 import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Scanner;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -66,6 +70,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.MDC;
@@ -730,23 +735,47 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
         assertTrue(event.getMessage().getFormattedMessage().contains("Received content"));
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(classes = {InputStream.class, Reader.class})
     @DisplayName("Check a response the calling code reads as a stream is logged once read to its end")
-    void checkStreamedResponseBodyLogged() throws Exception {
+    void checkStreamedResponseBodyLogged(Class<?> type) throws Exception {
         // Given: the entity stream handed over as it is, as for response.readEntity(InputStream.class)
         LoggedClientFeature bodyLoggingFeature = LoggedClientFeature.builder().logResponseBody().build();
         ReaderInterceptorContext context = readerContext("Received content");
-        doAnswer(invocation -> context.getInputStream()).when(context).proceed();
+        doAnswer(invocation -> type.equals(Reader.class) ? new InputStreamReader(context.getInputStream(), UTF_8) : context.getInputStream())
+                .when(context).proceed();
 
         // When
-        InputStream entity = (InputStream) bodyLoggingFeature.captureResponseBody(context);
+        Object entity = bodyLoggingFeature.captureResponseBody(context);
 
         // Then: nothing is logged until the calling code read the stream
         assertNull(listAppender.findFirstMessage("Response body"));
-        assertEquals("Received content", new String(entity.readAllBytes(), UTF_8));
+        assertEquals("Received content", entity instanceof Reader reader
+                ? new BufferedReader(reader).readLine()
+                : new String(((InputStream) entity).readAllBytes(), UTF_8));
         LogEvent event = listAppender.findFirstMessage("Response body");
         assertNotNull(event);
         assertTrue(event.getMessage().getFormattedMessage().endsWith(LF + "Received content"));
+    }
+
+    @Test
+    @DisplayName("Check a response read as anything but a stream is logged at once, as nothing tells when its reading ends")
+    void checkResponseBodyLoggedAsFarAsItsProviderReadIt() throws Exception {
+        // Given: an entity to be closed whose provider read its start, as the one of Jackson for a MappingIterator
+        LoggedClientFeature bodyLoggingFeature = LoggedClientFeature.builder().logResponseBody().build();
+        ReaderInterceptorContext context = readerContext("Received content");
+        doAnswer(invocation -> {
+            context.getInputStream().readNBytes(8);
+            return new Scanner(context.getInputStream(), UTF_8);
+        }).when(context).proceed();
+
+        // When
+        bodyLoggingFeature.captureResponseBody(context);
+
+        // Then
+        LogEvent event = listAppender.findFirstMessage("Response body");
+        assertNotNull(event);
+        assertTrue(event.getMessage().getFormattedMessage().endsWith(LF + "Received"));
     }
 
     @Test
