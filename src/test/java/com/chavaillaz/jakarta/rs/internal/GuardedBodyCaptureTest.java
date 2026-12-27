@@ -6,10 +6,14 @@ import static com.chavaillaz.jakarta.rs.internal.BodyCapturer.CAPTURE_FAILURE;
 import static com.chavaillaz.jakarta.rs.internal.BodyCapturer.FILTER_FAILURE;
 import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN_TYPE;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.apache.commons.lang3.exception.ExceptionUtils.getStackTrace;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 import jakarta.ws.rs.core.MediaType;
 import java.io.IOException;
@@ -234,6 +238,48 @@ class GuardedBodyCaptureTest extends AbstractFilterTest {
 
         // Then
         assertEquals(FILTERING_FAILURE_MARKER, result);
+        assertEquals(1, reports(FILTER_FAILURE));
+    }
+
+    @Test
+    @DisplayName("Check the failure of a filter is reported without the messages quoting the body, its causes included")
+    void checkFilterFailureReportedWithoutMessages() throws IOException {
+        // Given: a filter failing on what its parser tells, and causes that are each other's
+        IOException cause = new IOException("Unrecognized token 'hunter2'");
+        IllegalStateException failure = new IllegalStateException("Unable to parse {\"password\":hunter2}", cause);
+        cause.initCause(failure);
+        GuardedBodyCapture capture = new GuardedBodyCapture(new BoundedBodyCapture(NO_LIMIT), log);
+        capture.getSink().write("{\"password\":hunter2}".getBytes(UTF_8));
+
+        // When
+        capture.getContent(List.of(body -> {
+            throw failure;
+        }), TEXT_PLAIN_TYPE);
+
+        // Then: what failed and where is still told
+        Throwable reported = listAppender.findFirstMessage(FILTER_FAILURE).getThrown();
+        assertFalse(getStackTrace(reported).contains("hunter2"));
+        assertTrue(reported.getMessage().startsWith(IllegalStateException.class.getName()));
+        assertArrayEquals(failure.getStackTrace(), reported.getStackTrace());
+        assertTrue(reported.getCause().getMessage().startsWith(IOException.class.getName()));
+        assertArrayEquals(cause.getStackTrace(), reported.getCause().getStackTrace());
+    }
+
+    @Test
+    @DisplayName("Check the body is dropped, and the failure reported, even when the exception of the filter has no stack trace to tell")
+    void checkFilterFailureWithoutStackTrace() throws IOException {
+        // Given: an exception telling none, not even an empty one
+        IllegalStateException failure = mock(IllegalStateException.class);
+        GuardedBodyCapture capture = new GuardedBodyCapture(new BoundedBodyCapture(NO_LIMIT), log);
+        capture.getSink().write("secret".getBytes(UTF_8));
+
+        // When
+        String content = capture.getContent(List.of(body -> {
+            throw failure;
+        }), TEXT_PLAIN_TYPE);
+
+        // Then
+        assertEquals(FILTERING_FAILURE_MARKER, content);
         assertEquals(1, reports(FILTER_FAILURE));
     }
 
