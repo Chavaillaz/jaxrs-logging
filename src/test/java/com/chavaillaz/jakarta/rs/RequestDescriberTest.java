@@ -9,6 +9,8 @@ import static com.chavaillaz.jakarta.rs.LoggedField.RESOURCE_METHOD;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.HEADER;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.QUERY;
+import static java.util.Arrays.asList;
+import static java.util.Collections.singletonList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -275,6 +277,15 @@ class RequestDescriberTest {
 
         assertEquals("access_token=***&page=2&topic=news,sport", describer.describeQuery(parameters));
         assertEquals("", describer.describeQuery(Map.of()));
+    }
+
+    @Test
+    @DisplayName("Check a query parameter sent without a value is rendered without one, not as null")
+    void checkQueryParameterWithoutValueDescribed() {
+        // As Apache CXF gives them, the other containers giving an empty value
+        Map<String, List<String>> parameters = Map.of("debug", singletonList(null), "page", asList(null, "2"));
+
+        assertEquals("debug=&page=,2", describer.describeQuery(parameters));
     }
 
     @Test
