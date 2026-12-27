@@ -41,7 +41,7 @@ class RequestMdcTest {
 
     static RequestState request() {
         LoggedFeature feature = new LoggedFeature();
-        return new RequestState(feature.filterFor(mock(ResourceInfo.class)), feature.getSetup(null));
+        return new RequestState(feature.filterFor(mock(ResourceInfo.class)), feature.getSetup(null), 0);
     }
 
     @Test

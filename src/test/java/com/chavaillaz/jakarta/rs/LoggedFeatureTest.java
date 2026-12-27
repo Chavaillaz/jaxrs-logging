@@ -381,7 +381,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
         assertEquals(type.getSimpleName(), getMdcLogged(RESOURCE_CLASS));
         assertEquals(method, getMdcLogged(RESOURCE_METHOD));
         assertEquals(responseContext.getHttpResponse().getStatus(), parseInt(getMdcLogged(RESPONSE_STATUS)));
-        assertNotNull(getMdcLogged(DURATION));
+        assertTrue(Long.parseLong(getMdcLogged(DURATION)) < 60_000);
 
         checkRequestLogging(expectedRequestLogging, expectedBodyFilters);
         checkResponseLogging(expectedResponseLogging, expectedBodyFilters);

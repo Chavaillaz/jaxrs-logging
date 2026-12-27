@@ -57,8 +57,8 @@ public enum LoggedField {
     RESOURCE_METHOD("resource-method"),
 
     /**
-     * Time taken to answer the request, writing the response entity included, in milliseconds. A response sent
-     * part by part, as events are, counts up to its first part only.
+     * Time taken to answer the request, from the first JAX-RS filter until the response entity is written, in
+     * milliseconds. A response sent part by part, as events are, counts up to its first part only.
      */
     DURATION("duration");
 

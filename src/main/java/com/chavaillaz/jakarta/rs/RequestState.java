@@ -41,6 +41,12 @@ final class RequestState {
     private static final String PROPERTY = RequestState.class.getName();
 
     /**
+     * Name of the container property the moment a request started is recorded under, as a request only gets its state
+     * after the authentication and authorization filters, from the {@link MethodFilter} of the resource method matched.
+     */
+    static final String START_PROPERTY = PROPERTY + ".start";
+
+    /**
      * Filter logging this request, the only one to.
      */
     private final MethodFilter filter;
@@ -52,7 +58,8 @@ final class RequestState {
     private final Setup setup;
 
     /**
-     * Moment the request started, read back once it completes to report how long it took.
+     * Moment the request started, by {@link System#nanoTime()}, read back once it completes to report how long it
+     * took.
      */
     private final long startTime;
 
@@ -133,19 +140,30 @@ final class RequestState {
     private volatile @Nullable Runnable streamedRequestBody;
 
     /**
-     * Creates the state of a request logged by the given filter, starting its duration measurement.
+     * Creates the state of a request logged by the given filter.
      *
-     * @param filter The filter logging the request
-     * @param setup  What the feature registering the filter works with
+     * @param filter    The filter logging the request
+     * @param setup     What the feature registering the filter works with
+     * @param startTime The moment the request started, by {@link System#nanoTime()}
      */
-    RequestState(MethodFilter filter, Setup setup) {
+    RequestState(MethodFilter filter, Setup setup, long startTime) {
         this.filter = filter;
         this.setup = setup;
-        this.startTime = nanoTime();
+        this.startTime = startTime;
     }
 
     /**
-     * Creates the state of a request starting, and attaches it to the request.
+     * Records that the given request starts now, for its duration to cover what runs before its state is attached.
+     *
+     * @param context The context of the request received
+     */
+    static void recordStart(ContainerRequestContext context) {
+        context.setProperty(START_PROPERTY, nanoTime());
+    }
+
+    /**
+     * Creates the state of a request, which starts now unless it was recorded to start earlier, and attaches it to the
+     * request.
      *
      * @param context The context of the request starting
      * @param filter  The filter logging the request
@@ -153,7 +171,8 @@ final class RequestState {
      * @return The state of the request
      */
     static RequestState attach(ContainerRequestContext context, MethodFilter filter, Setup setup) {
-        RequestState state = new RequestState(filter, setup);
+        long startTime = context.getProperty(START_PROPERTY) instanceof Long recorded ? recorded : nanoTime();
+        RequestState state = new RequestState(filter, setup, startTime);
         context.setProperty(PROPERTY, state);
         return state;
     }
