@@ -11,7 +11,10 @@ import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.QUERY;
 import static com.chavaillaz.jakarta.rs.filter.MaskingBodyFilter.DEFAULT_MASK;
 import static com.chavaillaz.jakarta.rs.internal.Sanitizer.requestIdOf;
 import static com.chavaillaz.jakarta.rs.internal.Sanitizer.sanitize;
+import static java.lang.Character.isISOControl;
 import static java.lang.Character.isLetterOrDigit;
+import static java.lang.Character.isSpaceChar;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Map.Entry.comparingByKey;
 import static java.util.stream.Collectors.joining;
 import static org.apache.commons.lang3.StringUtils.EMPTY;
@@ -19,6 +22,7 @@ import static org.apache.commons.lang3.StringUtils.containsNone;
 
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
+import jakarta.ws.rs.core.PathSegment;
 import jakarta.ws.rs.core.UriInfo;
 import java.lang.reflect.Method;
 import java.util.BitSet;
@@ -82,8 +86,8 @@ final class RequestDescriber {
     private static final int SHORT_VALUE_LENGTH = 3;
 
     /**
-     * Length of the longest path searched for the value of a path parameter, a client being able to choose both so
-     * that the search takes a time growing with the square of that length.
+     * Length of the longest path searched for its segments or for the value of a path parameter, a client being
+     * able to choose both so that the search takes a time growing with the square of that length.
      */
     private static final int SEARCHED_PATH_LENGTH = 2048;
 
@@ -139,8 +143,11 @@ final class RequestDescriber {
 
     /**
      * Renders the path of the given request, masking the values of the sensitive parameters it holds. They are
-     * looked for in its text, as nothing in JAX-RS tells where a parameter stands in it. A path holding none is
-     * rendered as it is.
+     * looked for in its text, as nothing in JAX-RS tells where a parameter stands in it.
+     * <p>
+     * The path is decoded, but for the characters that would read as something else once they are (see
+     * {@link #markReserved(UriInfo, String, BitSet)}): a blank would end it, and what follows pass for the rest of
+     * the line.
      *
      * @param uriInfo The URI information of the request
      * @return The rendered path, starting with a slash
@@ -150,17 +157,71 @@ final class RequestDescriber {
         BitSet masked = new BitSet();
         markMatrixParameters(uriInfo, path, masked);
         markPathParameters(uriInfo, path, masked);
-        if (masked.isEmpty()) {
+        BitSet encoded = new BitSet();
+        markReserved(uriInfo, path, encoded);
+        if (masked.isEmpty() && encoded.isEmpty()) {
             return path;
         }
 
         StringBuilder rendered = new StringBuilder(path.length());
         int position = 0;
-        for (int start = masked.nextSetBit(0); start >= 0; start = masked.nextSetBit(position)) {
-            rendered.append(path, position, start).append(DEFAULT_MASK);
-            position = masked.nextClearBit(start);
+        while (position < path.length()) {
+            if (masked.get(position)) {
+                rendered.append(DEFAULT_MASK);
+                position = masked.nextClearBit(position);
+            } else if (encoded.get(position)) {
+                appendEncoded(rendered, path.charAt(position++));
+            } else {
+                rendered.append(path.charAt(position++));
+            }
         }
-        return rendered.append(path, position, path.length()).toString();
+        return rendered.toString();
+    }
+
+    /**
+     * Marks the characters of the given path that only stand for themselves encoded, as the client sent them: white
+     * space, control characters, {@code %}, {@code ?}, {@code #}, and the {@code /} and {@code ;} a segment holds.
+     * Those a matrix parameter holds are left as they are, no container telling where it stands in the path.
+     *
+     * @param uriInfo The URI information of the request
+     * @param path    The path of the request, decoded
+     * @param encoded The characters of the path to encode, completed by this method
+     */
+    private static void markReserved(UriInfo uriInfo, String path, BitSet encoded) {
+        for (int i = 0; i < path.length(); i++) {
+            if (isReserved(path.charAt(i))) {
+                encoded.set(i);
+            }
+        }
+        if (path.length() > SEARCHED_PATH_LENGTH) {
+            return;
+        }
+
+        int end = 0;
+        for (PathSegment segment : uriInfo.getPathSegments()) {
+            int start = path.indexOf("/" + segment.getPath(), end) + 1;
+            if (start == 0) {
+                return;
+            }
+            end = start + segment.getPath().length();
+            for (int i = start; i < end; i++) {
+                if (path.charAt(i) == '/' || path.charAt(i) == ';') {
+                    encoded.set(i);
+                }
+            }
+        }
+    }
+
+    /**
+     * Indicates whether the given character would read as the end of a decoded path, or as an escape sequence, wherever
+     * it stands in it.
+     *
+     * @param character The character of a decoded path
+     * @return {@code true} for white space, a control character, {@code %}, {@code ?} or {@code #}, {@code false}
+     * otherwise
+     */
+    private static boolean isReserved(char character) {
+        return "%?#".indexOf(character) >= 0 || isSpaceChar(character) || isISOControl(character);
     }
 
     /**
@@ -318,12 +379,24 @@ final class RequestDescriber {
         StringBuilder escaped = new StringBuilder(decoded.length() + 8);
         for (char character : decoded.toCharArray()) {
             if (separators.indexOf(character) >= 0) {
-                escaped.append('%').append(HexFormat.of().withUpperCase().toHexDigits((byte) character));
+                appendEncoded(escaped, character);
             } else {
                 escaped.append(character);
             }
         }
         return escaped.toString();
+    }
+
+    /**
+     * Appends the given character to the given text, percent-encoded as a URI holds it.
+     *
+     * @param text      The text to complete
+     * @param character The character to encode
+     */
+    private static void appendEncoded(StringBuilder text, char character) {
+        for (byte octet : String.valueOf(character).getBytes(UTF_8)) {
+            text.append('%').append(HexFormat.of().withUpperCase().toHexDigits(octet));
+        }
     }
 
 }

@@ -146,6 +146,8 @@ class RequestDescriberTest {
             // Wherever the path holds it, however often
             "/links/SECRET/xSECRET | SECRET              | /links/***/x***",
             "/links/xSECSECSEC     | SECSEC              | /links/x***",
+            // Beside what is encoded in the path, masked itself rather than encoded
+            "/reset/SEC RET/a b    | SEC RET             | /reset/***/a%20b",
             // A short one where it stands alone, unless it does nowhere
             "/patients/1/visits/11 | 1                   | /patients/***/visits/11",
             "/bills/42/bill-42.pdf | 42                  | /bills/***/bill-***.pdf",
@@ -228,12 +230,29 @@ class RequestDescriberTest {
         assertEquals("code=1", fields.get(REQUEST_PARAMETERS));
     }
 
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+            "/files/x%20with%20status%20200%20in%201ms | /files/x%20with%20status%20200%20in%201ms",
+            "/files/x%C2%A0with%E3%80%80status%09200   | /files/x%C2%A0with%E3%80%80status%09200",
+            "/files/a%3Fadmin=true%23top               | /files/a%3Fadmin=true%23top",
+            "/files/100%25%20%253F                     | /files/100%25%20%253F",
+            // Only the separators a segment holds, wherever another reads the same
+            "/a/b/a%2Fb//a%2Fb%3Bv=1/                  | /a/b/a%2Fb//a%2Fb%3Bv=1/",
+            "/a;v=1/b%3Bv=1;v=2/c                      | /a;v=1/b%3Bv=1;v=2/c",
+            // Everything else is easier to read decoded
+            "/files/%C3%A9t%C3%A9%F0%9F%8C%9E%26a%3D+; | /files/\u00E9t\u00E9\uD83C\uDF1E&a=+;"
+    })
+    @DisplayName("Check a path cannot read as the rest of the line, a query or another path once decoded")
+    void checkReservedCharactersOfPathEncoded(String uri, String described) throws Exception {
+        assertEquals(described, describe("GET", uri, resource(null, null)).get(REQUEST_URI));
+    }
+
     @Test
     @DisplayName("Check control characters the client sent are removed from the description")
     void checkDescriptionSanitized() throws Exception {
         Map<LoggedField, String> fields = describe("GET", "/articles/%0D%0A42?topic=a%E2%80%A8b", resource(null, null));
 
-        assertEquals("/articles/  42", fields.get(REQUEST_URI));
+        assertEquals("/articles/%0D%0A42", fields.get(REQUEST_URI));
         assertEquals("topic=a b", fields.get(REQUEST_PARAMETERS));
     }
 

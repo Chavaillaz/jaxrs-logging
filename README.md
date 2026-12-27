@@ -364,7 +364,9 @@ request-parameters: access_token=***&topic=news
 ```
 
 The parameters are logged decoded, with `%`, `&` and, in a name, `=` percent-encoded, so no value can pass for
-a parameter of its own: `?q=a%26access_token%3Dforged` is logged as `q=a%26access_token=forged`.
+a parameter of its own: `?q=a%26access_token%3Dforged` is logged as `q=a%26access_token=forged`. So is the
+path, with white space, `%`, `?`, `#`, and a `/` or `;` inside a segment percent-encoded, so none can pass for the
+rest of the line or for a query: `/files/a%3Fadmin=true` is logged as the caller sent it.
 
 A name is recognized by its letters alone, and by what it ends with: `accessToken`, `access-token` and
 `user[access_token]` are masked as well, and so is `partnerToken`, unlike `tokenType` or the tokens of a paged

@@ -19,7 +19,8 @@ public enum LoggedField {
 
     /**
      * Path of the request, relative to the base URI of the application and starting with a slash, the values of
-     * its sensitive parameters masked.
+     * its sensitive parameters masked, and white space, {@code %}, {@code ?}, {@code #} and a {@code /} or
+     * {@code ;} inside a segment escaped.
      */
     REQUEST_URI("request-uri"),
 
