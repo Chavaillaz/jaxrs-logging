@@ -5,7 +5,7 @@ updates:
     directory: "/"
     schedule:
       interval: monthly
-    # Only the majors wait here, the grouped one being merged as soon as its build passes
+    # Only an update whose build fails waits here, any other being merged as soon as its build passes
     open-pull-requests-limit: 10
     groups:
       # One pull request for everything compatible, a major update coming on its own, so that it lands as its
@@ -19,6 +19,13 @@ updates:
       - dependency-name: "jakarta.ws.rs:jakarta.ws.rs-api"
         update-types: [ "version-update:semver-major" ]
       - dependency-name: "jakarta.annotation:jakarta.annotation-api"
+        update-types: [ "version-update:semver-major" ]
+      # The libraries an application gets with this one, for the same reason
+      - dependency-name: "org.apache.commons:commons-lang3"
+        update-types: [ "version-update:semver-major" ]
+      - dependency-name: "org.slf4j:slf4j-api"
+        update-types: [ "version-update:semver-major" ]
+      - dependency-name: "org.jspecify:jspecify"
         update-types: [ "version-update:semver-major" ]
 
   # The actions the workflows run on, whose major tag is what is pinned, so that only the next major shows up
