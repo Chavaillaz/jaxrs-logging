@@ -108,6 +108,8 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
             properties.put(invocation.getArgument(0, String.class), invocation.getArgument(1, Object.class));
             return null;
         }).when(requestContext).setProperty(any(), any());
+        lenient().doAnswer(invocation -> properties.remove(invocation.getArgument(0, String.class)))
+                .when(requestContext).removeProperty(any());
     }
 
     @Test
@@ -281,6 +283,63 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
 
         // Then
         assertEquals("caller-supplied", headers.getFirst(REQUEST_ID_HEADER));
+    }
+
+    @Test
+    @DisplayName("Check an Invocation executed again carries the request identifier of its current execution")
+    void checkRequestIdReplacedWhenExecutedAgain() {
+        // Given: the headers and the properties of a first execution, which the client of RESTEasy keeps
+        MDC.put("request-id", "first");
+        feature.filter(requestContext);
+        List<Object> sending = headers.get(REQUEST_ID_HEADER);
+
+        // When
+        MDC.put("request-id", "second");
+        feature.filter(requestContext);
+
+        // Then: the list the first one may still be sending from another thread is left as it was
+        assertEquals("second", headers.getFirst(REQUEST_ID_HEADER));
+        assertEquals(List.of("first"), sending);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({"other,", "first, first"})
+    @DisplayName("Check an Invocation executed again carries the identifier the calling code gave it since")
+    void checkRequestIdNotOverwrittenWhenExecutedAgain(String given, String logged) {
+        // Given: an identifier which may be the very one of the first execution, repeated by the calling code
+        MDC.put("request-id", "first");
+        feature.filter(requestContext);
+        headers.putSingle(REQUEST_ID_HEADER, given);
+
+        // When
+        MDC.remove("request-id");
+        feature.filter(requestContext);
+
+        // Then: the line carries the one of the first execution only if the call does
+        assertEquals(given, headers.getFirst(REQUEST_ID_HEADER));
+        assertEquals(logged, listAppender.getMessages().getLast().getContextData().getValue("request-id"));
+    }
+
+    @ParameterizedTest(name = "lists of values shared: {0}")
+    @ValueSource(booleans = {true, false})
+    @DisplayName("Check a call a filter repeats with a copy of its headers keeps its request identifier")
+    void checkRequestIdKeptWhenRepeated(boolean shared) {
+        // Given: a call made outside of a request, repeated within itself to answer a 401. The authentication of
+        // Jersey shares the lists of values with the copy, the clients of RESTEasy and Apache CXF copy them as well
+        feature.filter(requestContext);
+        Object sent = headers.getFirst(REQUEST_ID_HEADER);
+        MultivaluedMap<String, Object> copy = new MultivaluedHashMap<>(headers);
+        if (shared) {
+            copy.putAll(headers);
+        }
+        doReturn(copy).when(requestContext).getHeaders();
+
+        // When
+        feature.filter(requestContext);
+
+        // Then
+        assertEquals(sent, copy.getFirst(REQUEST_ID_HEADER));
+        assertEquals(sent, listAppender.getMessages().getLast().getContextData().getValue("request-id"));
     }
 
     @Test
@@ -880,6 +939,22 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
         assertEquals(1, listAppender.getMessages().stream()
                 .filter(event -> event.getMessage().getFormattedMessage().startsWith("Response body"))
                 .count());
+    }
+
+    @Test
+    @DisplayName("Check the response of each execution of an Invocation is logged with its body")
+    void checkResponseBodyLoggedWhenExecutedAgain() throws Exception {
+        // Given: the properties of a first execution, which the client of RESTEasy keeps
+        LoggedClientFeature bodyLoggingFeature = LoggedClientFeature.builder().logResponseBody().build();
+        bodyLoggingFeature.filter(requestContext);
+        bodyLoggingFeature.captureResponseBody(readerContext("First content"));
+
+        // When
+        bodyLoggingFeature.filter(requestContext);
+        bodyLoggingFeature.captureResponseBody(readerContext("Second content"));
+
+        // Then
+        assertTrue(listAppender.getMessages().getLast().getMessage().getFormattedMessage().endsWith(LF + "Second content"));
     }
 
     @Test
