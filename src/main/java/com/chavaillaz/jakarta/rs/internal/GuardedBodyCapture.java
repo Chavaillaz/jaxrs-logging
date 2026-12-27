@@ -4,6 +4,8 @@ import static com.chavaillaz.jakarta.rs.capture.BoundedBodyCapture.FILTERING_FAI
 import static com.chavaillaz.jakarta.rs.internal.BodyCapturer.CAPTURE_FAILURE;
 import static com.chavaillaz.jakarta.rs.internal.BodyCapturer.FILTER_FAILURE;
 import static com.chavaillaz.jakarta.rs.internal.LoggingGuard.report;
+import static com.chavaillaz.jakarta.rs.internal.LoggingGuard.safely;
+import static org.apache.commons.lang3.exception.ExceptionUtils.getThrowableList;
 
 import jakarta.ws.rs.core.MediaType;
 import java.io.IOException;
@@ -227,7 +229,37 @@ final class GuardedBodyCapture implements LoggedBodyCapture {
          * @param failure The failure of the filter
          */
         private void drop(Throwable failure) {
-            report(log, FILTER_FAILURE, failure);
+            // An exception may fail to tell its cause or its stack trace: the body is dropped all the same
+            safely(log, FILTER_FAILURE, () -> report(log, FILTER_FAILURE, withoutMessages(failure)));
+        }
+
+        /**
+         * Copies the given failure and its causes without their messages: that of a parser quotes the text it stumbled
+         * on, which may be the very value the filter was to mask.
+         *
+         * @param failure The failure of the filter
+         * @return The copy of the failure
+         */
+        private static Throwable withoutMessages(Throwable failure) {
+            Throwable copy = null;
+            // Listed first, as causes that are each other's would go on forever
+            for (Throwable cause : getThrowableList(failure.getCause()).reversed()) {
+                copy = withoutMessage(cause, copy);
+            }
+            return withoutMessage(failure, copy);
+        }
+
+        /**
+         * Copies the given failure without its message, telling its class and its stack trace.
+         *
+         * @param failure The failure to copy
+         * @param cause   The cause of the copy, {@code null} if it has none
+         * @return The copy of the failure
+         */
+        private static Throwable withoutMessage(Throwable failure, @Nullable Throwable cause) {
+            Throwable copy = new RuntimeException(failure.getClass().getName() + ", reported without its message, which may quote the body", cause);
+            copy.setStackTrace(failure.getStackTrace());
+            return copy;
         }
 
     }

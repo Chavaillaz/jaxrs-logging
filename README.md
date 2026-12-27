@@ -482,7 +482,8 @@ it is in that case, as the ready-made filters do: that spares copying every body
 was nothing to filter in it.
 
 A filter that throws never reaches the application: the body is dropped and logged as
-`[body dropped: a filter failed]`, and the failure is reported on the logger of the feature. Dropping it
+`[body dropped: a filter failed]`, and the failure is reported on the logger of the feature, with the class and
+the stack trace of the exception and its causes but without their messages, which may quote the body. Dropping it
 rather than falling back to the captured text is deliberate - a filter that threw has by definition not
 finished redacting, so what it was working on is exactly what must not be written. The same goes for a
 filter class that cannot be instantiated (a constructor or class that is not `public`, an inner class that
