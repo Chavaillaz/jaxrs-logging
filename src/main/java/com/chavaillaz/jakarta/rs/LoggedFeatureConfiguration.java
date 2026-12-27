@@ -108,8 +108,8 @@ public final class LoggedFeatureConfiguration {
      * {@code Authorization}, {@code Cookie} or {@code X-Api-Key} for a header, {@code access_token},
      * {@code password} or {@code client_secret} for a query parameter, among others, in any spelling:
      * {@code accessToken} and {@code user[password]} are reported too, and so is any name ending like the one of a
-     * credential, such as {@code X-Acme-Token}. The default of {@link Builder#sensitiveParameters(BiPredicate)}, to
-     * compose with.
+     * credential, such as {@code X-Acme-Token}, or a header giving a URL, such as {@code Referer}, whose query may
+     * hold one. The default of {@link Builder#sensitiveParameters(BiPredicate)}, to compose with.
      * <p>
      * Path parameters are never reported: the application names them, not its callers.
      *
