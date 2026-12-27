@@ -103,7 +103,10 @@ Processed [method] [URI] with status [status] in [duration]ms
 
 with the following MDC fields set:
 
-* Response HTTP status
+* Response HTTP status, as the response filters of the application leave it - except for a response without an
+  entity, or to a `HEAD` request, which is logged ahead of the filters with a priority below
+  `Priorities.HEADER_DECORATOR`: one of them failing would cost the request its line otherwise. A filter changing
+  the status of such a response needs a higher priority, as the default one is
 * Response duration in milliseconds, covering the whole request including serializing and writing the
   response entity (a response whose body takes 200ms to render is reported as such, not as the handful of
   milliseconds preceding it)

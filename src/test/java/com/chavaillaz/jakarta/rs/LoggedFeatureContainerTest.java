@@ -36,6 +36,8 @@ import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.AsyncResponse;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
+import jakarta.ws.rs.container.ContainerResponseContext;
+import jakarta.ws.rs.container.ContainerResponseFilter;
 import jakarta.ws.rs.container.PreMatching;
 import jakarta.ws.rs.container.Suspended;
 import jakarta.ws.rs.core.Context;
@@ -236,6 +238,28 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         // Then
         assertEquals(204, response.getStatus());
         assertEquals("204", processed().getContextData().getValue("response-status"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({"status, 403", "entity, 404"})
+    @DisplayName("Check a response is logged as the client gets it, even when a filter running after this one changes its status or removes its entity")
+    void checkResponseChangedByLaterFilterLogged(String change, int status) throws Exception {
+        // Given
+        dispatcher.getProviderFactory().registerProvider(RefusingFilter.class);
+
+        // When
+        MockHttpResponse response = invoke(MockHttpRequest.get("/article").header("X-Refuse", change));
+
+        // Then
+        assertEquals(status, response.getStatus());
+        assertEquals(1, lines("Processed"));
+        LogEvent event = processed();
+        String line = event.getMessage().getFormattedMessage();
+        assertTrue(line.startsWith("Processed GET /article with status " + status), line);
+        assertEquals(Level.WARN.name(), event.getLevel().name());
+        assertEquals(String.valueOf(status), event.getContextData().getValue("response-status"));
+        Map<String, String> left = MDC.getCopyOfContextMap();
+        assertTrue(left == null || left.isEmpty(), () -> "Left in MDC: " + left);
     }
 
     @Test
@@ -1306,6 +1330,25 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
     @PreMatching
     @Priority(Integer.MIN_VALUE)
     public static class AnnotatedFeature extends LoggedFeature {
+
+    }
+
+    /**
+     * Stands in for an authorization filter refusing what the resource method answered, once the response filter of
+     * this library ran.
+     */
+    @Priority(Priorities.AUTHORIZATION)
+    public static class RefusingFilter implements ContainerResponseFilter {
+
+        @Override
+        public void filter(ContainerRequestContext requestContext, ContainerResponseContext responseContext) {
+            if ("status".equals(requestContext.getHeaderString("X-Refuse"))) {
+                responseContext.setStatus(403);
+            } else {
+                responseContext.setStatus(404);
+                responseContext.setEntity(null);
+            }
+        }
 
     }
 

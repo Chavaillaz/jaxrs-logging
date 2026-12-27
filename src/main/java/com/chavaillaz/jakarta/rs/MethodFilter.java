@@ -21,6 +21,7 @@ import static org.apache.commons.lang3.StringUtils.EMPTY;
 import static org.apache.commons.lang3.StringUtils.abbreviate;
 import static org.apache.commons.lang3.StringUtils.isNotBlank;
 
+import jakarta.annotation.Priority;
 import jakarta.ws.rs.ConstrainedTo;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.WebApplicationException;
@@ -59,8 +60,9 @@ import com.chavaillaz.jakarta.rs.internal.LoggingGuard;
  * headers announce no body. The reader interceptor logs it as received with its body once read. The response
  * filter describes the response, and completes the request when there is no entity to write, the writer
  * interceptor completing it once written otherwise: completing a request logs it as processed and removes its
- * MDC entries. A request aborted by a filter running earlier, as an authentication filter does, reaches the
- * response filter alone, which starts it then.
+ * MDC entries. In between, the {@link LastResponseFilter} takes what the filters running later changed. A request
+ * aborted by a filter running earlier, as an authentication filter does, reaches the response filters alone, the
+ * first of which starts it then.
  * <p>
  * Nothing done here fails a request, every failure being reported instead, and the requests another feature
  * logs are left to it (see {@link RequestState}).
@@ -351,7 +353,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
     }
 
     /**
-     * Describes the response in MDC, returns the request identifier to the caller, and completes the request
+     * Takes the status of the response, returns the request identifier to the caller, and completes the request
      * when no entity is written: the response has none, or answers a HEAD request.
      *
      * @param state           The state of the request answered
@@ -361,7 +363,8 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
     private void describeResponse(RequestState state, ContainerRequestContext requestContext, ContainerResponseContext responseContext) {
         Setup setup = state.getSetup();
         try {
-            // First, for the request to be logged with its status whatever fails below
+            // First, for the request to be logged with its status whatever fails below. Not put in MDC yet: a filter
+            // running later may change it from another thread, which would leave this one with the former status
             state.setStatus(responseContext.getStatus());
 
             // A request whose resource method read its entity as a stream, or never read it, is logged now, with
@@ -371,7 +374,6 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
                 logRequest(state, requireNonNullElse(state.getRequestBody(), EMPTY));
             }
 
-            setup.mdc().put(RESPONSE_STATUS, valueOf(state.getStatus()));
             setup.exchangeLogger().returnRequestId(responseContext.getHeaders(), setup.mdc().getRecorded(state, REQUEST_ID));
         } finally {
             // Without an entity to write, aroundWriteTo is never called: the request is completed here whatever
@@ -380,6 +382,22 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
             if (!responseContext.hasEntity() || HEAD.equals(requestContext.getMethod())) {
                 logResponse(state, EMPTY);
             }
+        }
+    }
+
+    /**
+     * Takes the status the response filters running after this one left, which describes the lines logged while the
+     * entity is written as well, and completes the request if they removed the entity, as {@link #aroundWriteTo} is
+     * not called then.
+     *
+     * @param state           The state of the request answered, its response described already
+     * @param responseContext The context of the response to send, as all the filters left it
+     */
+    private void updateResponse(RequestState state, ContainerResponseContext responseContext) {
+        state.setStatus(responseContext.getStatus());
+        state.getSetup().mdc().put(RESPONSE_STATUS, valueOf(state.getStatus()));
+        if (!responseContext.hasEntity()) {
+            logResponse(state, EMPTY);
         }
     }
 
@@ -424,8 +442,6 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
         // An exception that went through Java serialization, thrown over RMI for instance, comes without its response
         int status = failure instanceof WebApplicationException e && e.getResponse() != null ? e.getResponse().getStatus() : 500;
         state.setStatus(status);
-        Setup setup = state.getSetup();
-        setup.mdc().onBehalfOf(state, () -> setup.mdc().put(RESPONSE_STATUS, valueOf(status)));
         // Nothing failed below 400: the exception carries the response to send, as RESTEasy answers a range of a file
         if (status >= 400) {
             state.setFailure(abbreviate(sanitize(failure.toString()), FAILURE_MAX_LENGTH));
@@ -491,6 +507,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
         Setup setup = state.getSetup();
         try {
             long duration = state.getElapsedMillis();
+            setup.mdc().put(RESPONSE_STATUS, valueOf(state.getStatus()));
             setup.mdc().put(DURATION, valueOf(duration));
             // Handed over when the response was described, unless that never happened
             state.endStreamedRequestBody();
@@ -509,6 +526,41 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
             }
             state.releaseBodies();
         }
+    }
+
+    /**
+     * Takes the responses of the requests a {@link MethodFilter} logs as the client gets them, after every other
+     * response filter: one of the application running later than that filter may change the status, or remove the
+     * entity.
+     * <p>
+     * A request answered without an entity to begin with is completed by then. Were it to wait for this filter, one
+     * failing in between would cost it its line: most runtimes run none of the filters of the method again then.
+     */
+    @ConstrainedTo(SERVER)
+    @Priority(Integer.MIN_VALUE)
+    static final class LastResponseFilter implements ContainerResponseFilter {
+
+        private final MethodFilter filter;
+
+        /**
+         * Creates the filter taking the responses of the requests the given filter logs.
+         *
+         * @param filter The filter the responses are taken for
+         */
+        LastResponseFilter(MethodFilter filter) {
+            this.filter = filter;
+        }
+
+        @Override
+        public void filter(ContainerRequestContext requestContext, ContainerResponseContext responseContext) {
+            safely(() -> {
+                RequestState state = RequestState.find(requestContext);
+                if (state != null && state.getFilter() == filter && !state.isCompleted()) {
+                    state.getSetup().mdc().onBehalfOf(state, () -> filter.updateResponse(state, responseContext));
+                }
+            });
+        }
+
     }
 
     /**

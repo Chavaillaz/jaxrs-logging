@@ -123,6 +123,7 @@ import org.slf4j.event.Level;
 
 import com.chavaillaz.jakarta.rs.LoggedBody.LogType;
 import com.chavaillaz.jakarta.rs.MethodFilter.BodyInterceptor;
+import com.chavaillaz.jakarta.rs.MethodFilter.LastResponseFilter;
 import com.chavaillaz.jakarta.rs.capture.BoundedBodyCapture;
 import com.chavaillaz.jakarta.rs.capture.DelegatingBodyCapture;
 import com.chavaillaz.jakarta.rs.filter.LoggedBodyFilter;
@@ -365,6 +366,12 @@ class LoggedFeatureTest extends AbstractFilterTest {
 
         // When
         loggingFilter.filter(requestContext, responseContext);
+        new LastResponseFilter(loggingFilter).filter(requestContext, responseContext);
+
+        // Then: what is logged while the entity is written carries the status too
+        assertEquals(responseContext.getHttpResponse().getStatus(), parseInt(getMdc(RESPONSE_STATUS)));
+
+        // When
         loggingFilter.aroundWriteTo(responseInterceptorContext);
 
         // Then
@@ -2299,11 +2306,40 @@ class LoggedFeatureTest extends AbstractFilterTest {
         assertTrue(left == null || left.isEmpty(), () -> "Left on the worker: " + left);
     }
 
+    @Test
+    @DisplayName("Check the status of a response is not left on the thread that described it when a later filter changes it on another one")
+    void checkStatusChangedOnAnotherThreadNotLeft() throws Exception {
+        setupTest(AnnotatedResource.class, "noBodyLogging");
+
+        // Given: a filter running after the one of the library, suspending the response as RESTEasy lets it
+        PreMatchContainerRequestContext requestContext = getRequestContext();
+        ContainerResponseContextImpl responseContext = getResponseContext(requestContext);
+        loggingFilter.filter(requestContext);
+        loggingFilter.filter(requestContext, responseContext);
+        ExecutorService worker = newSingleThreadExecutor();
+        try {
+            worker.submit(() -> {
+                responseContext.setStatus(403);
+                new LastResponseFilter(loggingFilter).filter(requestContext, responseContext);
+            }).get();
+        } finally {
+            worker.shutdown();
+        }
+
+        // When: the thread serves another request, logged or not
+        feature.filter(new PreMatchContainerRequestContext(MockHttpRequest.create("GET", "example.company.com/other")));
+
+        // Then
+        Map<String, String> left = MDC.getCopyOfContextMap();
+        assertTrue(left == null || left.isEmpty(), () -> "Left in MDC: " + left);
+    }
+
     /**
      * Has the given feature configure the resource method of the test, recording what it registers.
      *
      * @param configured The feature configuring the resource method
-     * @return The components registered, with the priority each was registered at, in registration order
+     * @return The components registered, with the priority each was registered at - {@code null} for the one its
+     * annotation tells - in registration order
      */
     Map<Object, Integer> configure(LoggedFeature configured) {
         Map<Object, Integer> registered = new LinkedHashMap<>();
@@ -2312,12 +2348,16 @@ class LoggedFeatureTest extends AbstractFilterTest {
             registered.put(invocation.getArgument(0), invocation.getArgument(1, Integer.class));
             return context;
         }).when(context).register(any(Object.class), anyInt());
+        lenient().doAnswer(invocation -> {
+            registered.put(invocation.getArgument(0), null);
+            return context;
+        }).when(context).register(any(Object.class));
         configured.configure(resourceInfo, context);
         return registered;
     }
 
     @Test
-    @DisplayName("Check a resource method logging a body gets the filter, and the interceptor capturing bodies after any entity coder")
+    @DisplayName("Check a resource method logging a body gets the filters, and the interceptor capturing bodies after any entity coder")
     void checkMethodLoggingBodiesConfigured() throws Exception {
         // Given
         setupTest(AnnotatedResource.class, "bodyAsLog");
@@ -2327,15 +2367,16 @@ class LoggedFeatureTest extends AbstractFilterTest {
 
         // Then
         List<Object> components = List.copyOf(registered.keySet());
-        assertEquals(2, components.size());
+        assertEquals(3, components.size());
         assertInstanceOf(MethodFilter.class, components.getFirst());
         assertEquals(HEADER_DECORATOR, registered.get(components.getFirst()));
+        assertInstanceOf(LastResponseFilter.class, components.get(1));
         assertInstanceOf(BodyInterceptor.class, components.getLast());
         assertEquals(ENTITY_CODER + 100, registered.get(components.getLast()));
     }
 
     @Test
-    @DisplayName("Check a resource method logging no body gets the filter alone")
+    @DisplayName("Check a resource method logging no body gets the filters alone")
     void checkMethodLoggingNoBodyConfigured() throws Exception {
         // Given
         setupTest(AnnotatedResource.class, "noBodyLogging");
@@ -2344,8 +2385,7 @@ class LoggedFeatureTest extends AbstractFilterTest {
         Map<Object, Integer> registered = configure(feature);
 
         // Then
-        assertEquals(1, registered.size());
-        assertInstanceOf(MethodFilter.class, registered.keySet().iterator().next());
+        assertEquals(List.of(MethodFilter.class, LastResponseFilter.class), registered.keySet().stream().map(Object::getClass).toList());
     }
 
     @Test
