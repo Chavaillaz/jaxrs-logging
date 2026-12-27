@@ -33,6 +33,7 @@ import org.slf4j.MDC;
 
 import com.chavaillaz.jakarta.rs.LoggedMapping.MappingType;
 import com.chavaillaz.jakarta.rs.MethodFilter.BodyInterceptor;
+import com.chavaillaz.jakarta.rs.MethodFilter.LastResponseFilter;
 import com.chavaillaz.jakarta.rs.client.LoggedClientFeature;
 import com.chavaillaz.jakarta.rs.internal.BodyCapturer;
 import com.chavaillaz.jakarta.rs.internal.LoggingGuard;
@@ -145,7 +146,7 @@ public class LoggedFeature implements DynamicFeature, ContainerRequestFilter {
     /**
      * {@inheritDoc}
      * <p>
-     * Registers the filter logging the requests of the given resource method if it carries an annotation of
+     * Registers the filters logging the requests of the given resource method if it carries an annotation of
      * this library, with the interceptor capturing its bodies if it logs any. The other methods get nothing, nor
      * does one whose annotations cannot be read, which is reported and served unlogged.
      */
@@ -159,6 +160,8 @@ public class LoggedFeature implements DynamicFeature, ContainerRequestFilter {
             return;
         }
         context.register(filter, HEADER_DECORATOR);
+        // At the priority its annotation tells, as Jersey only takes a positive one given here
+        context.register(new LastResponseFilter(filter));
         if (filter.capturesBodies()) {
             // After the entity coders, which a lower priority runs inside
             context.register(new BodyInterceptor(filter), ENTITY_CODER + 100);

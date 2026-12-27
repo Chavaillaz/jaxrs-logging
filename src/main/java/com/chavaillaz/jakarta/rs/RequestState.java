@@ -88,7 +88,7 @@ final class RequestState {
     /**
      * Whether the request has already been completed, guarding
      * {@link MethodFilter#logResponse(RequestState, String)} against running more than once: whichever of
-     * the response filter and the writer interceptor gets there first completes it.
+     * the response filters and the writer interceptor gets there first completes it.
      */
     private final AtomicBoolean completed = new AtomicBoolean();
 
@@ -106,7 +106,8 @@ final class RequestState {
 
     /**
      * Status the request was answered with, kept for the same reason as {@link #method}, and {@code 0} until
-     * its response is described. Another one replaces it if writing the response fails.
+     * its response is described. Another one replaces it if a later filter changes it, or if writing the response
+     * fails.
      */
     private volatile int status;
 
