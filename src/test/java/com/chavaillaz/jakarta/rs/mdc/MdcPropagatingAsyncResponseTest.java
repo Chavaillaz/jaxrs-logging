@@ -18,10 +18,14 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.MDC;
 
 @DisplayName("MDC propagation to an asynchronous response")
@@ -38,8 +42,7 @@ class MdcPropagatingAsyncResponseTest {
         TimeoutHandler timeoutHandler;
 
         private boolean complete() {
-            contextOnCompletion.set(MDC.get("request-id"));
-            return true;
+            return contextOnCompletion.compareAndSet(null, MDC.get("request-id"));
         }
 
         @Override
@@ -160,30 +163,29 @@ class MdcPropagatingAsyncResponseTest {
         }
     }
 
-    @Test
-    @DisplayName("Check resuming with a failure carries the context too")
-    void checkResumeWithThrowableCarriesContext() {
-        MDC.put("request-id", "abc-123");
-        RecordingAsyncResponse response = new RecordingAsyncResponse();
-        AsyncResponse propagating = MdcPropagation.wrap(response);
-        MDC.clear();
-
-        propagating.resume(new IllegalStateException("failed"));
-
-        assertEquals("abc-123", response.contextOnCompletion.get());
+    static Stream<Function<AsyncResponse, Boolean>> completions() {
+        return Stream.of(
+                response -> response.resume("done"),
+                response -> response.resume(new IllegalStateException("failed")),
+                AsyncResponse::cancel,
+                response -> response.cancel(5),
+                response -> response.cancel(new Date()));
     }
 
-    @Test
-    @DisplayName("Check cancelling carries the context, as it completes the request as well")
-    void checkCancelCarriesContext() {
+    @ParameterizedTest
+    @MethodSource("completions")
+    @DisplayName("Check every way to complete the request carries the context, and tells whether it did complete it")
+    void checkCompletionCarriesContext(Function<AsyncResponse, Boolean> completion) {
+        // Given
         MDC.put("request-id", "abc-123");
         RecordingAsyncResponse response = new RecordingAsyncResponse();
         AsyncResponse propagating = MdcPropagation.wrap(response);
         MDC.clear();
 
-        propagating.cancel(5);
-
+        // When, then: the response only takes the first completion
+        assertTrue(completion.apply(propagating));
         assertEquals("abc-123", response.contextOnCompletion.get());
+        assertFalse(completion.apply(propagating));
     }
 
     @Test

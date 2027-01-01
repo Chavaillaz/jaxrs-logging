@@ -292,24 +292,15 @@ class MethodResolverTest extends AbstractFilterTest {
     }
 
     @Test
-    @DisplayName("Check a resource without method logs no body")
-    void checkNullResourceMethodBodyConfiguration() {
+    @DisplayName("Check a resource without method is configured by the annotations of its class")
+    void checkNullResourceMethodConfiguredByClass() {
+        doReturn(AnnotatedClassResource.class).when(resourceInfo).getResourceClass();
         doReturn(null).when(resourceInfo).getResourceMethod();
 
         MethodConfiguration configuration = resolver.resolve(resourceInfo);
 
-        assertFalse(configuration.requestBody().isActive());
-        assertFalse(configuration.responseBody().isActive());
-    }
-
-    @Test
-    @DisplayName("Check a resource without method still resolves its mappings from the class")
-    void checkNullResourceMethodMergedMappings() {
-        doReturn(Resource.class).when(resourceInfo).getResourceClass();
-        doReturn(null).when(resourceInfo).getResourceMethod();
-
-        // The interface declares its mappings on methods only, so nothing applies without one
-        assertTrue(resolver.resolve(resourceInfo).mappings().isEmpty());
+        assertEquals(Set.of(MDC), configuration.requestBody().types());
+        assertEquals(List.of("topic"), configuration.mappings().stream().map(LoggedMapping::mdcKey).toList());
     }
 
     @Test
@@ -350,6 +341,11 @@ class MethodResolverTest extends AbstractFilterTest {
 
         void shared();
 
+    }
+
+    @Logged(@LoggedBody(MDC))
+    @LoggedMapping(type = QUERY, mdcKey = "topic", paramNames = "topic")
+    static class AnnotatedClassResource {
     }
 
     @Logged(@LoggedBody(MDC))

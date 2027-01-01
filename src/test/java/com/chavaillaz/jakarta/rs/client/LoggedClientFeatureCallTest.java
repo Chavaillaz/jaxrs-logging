@@ -3,11 +3,15 @@ package com.chavaillaz.jakarta.rs.client;
 import static com.chavaillaz.jakarta.rs.LoggedFeature.REQUEST_ID_HEADER;
 import static jakarta.ws.rs.core.HttpHeaders.CONTENT_TYPE;
 import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN;
+import static java.lang.System.nanoTime;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.apache.commons.lang3.StringUtils.LF;
+import static org.apache.commons.lang3.ThreadUtils.sleepQuietly;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.ws.rs.client.Client;
 import jakarta.ws.rs.client.ClientBuilder;
@@ -17,6 +21,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -159,6 +164,27 @@ class LoggedClientFeatureCallTest extends AbstractFilterTest {
         assertDoesNotThrow(() -> UUID.fromString(receivedRequestId.get()));
         assertEquals(List.of("Calling POST " + uri, "Called POST " + uri + " with status 201"), lines());
         events().forEach(event -> assertEquals(receivedRequestId.get(), event.getContextData().getValue("request-id")));
+    }
+
+    @Test
+    @DisplayName("Check the duration logged covers the time the service took to answer")
+    void checkDurationLogged() {
+        // Given
+        service.removeContext("/article");
+        service.createContext("/article", exchange -> {
+            sleepQuietly(Duration.ofMillis(200));
+            answer(exchange);
+        });
+
+        // When
+        long start = nanoTime();
+        post(LoggedClientFeature.builder().build(), "hello");
+        long elapsed = NANOSECONDS.toMillis(nanoTime() - start);
+
+        // Then
+        String line = listAppender.findFirstMessage("Called").getMessage().getFormattedMessage();
+        long duration = Long.parseLong(line.replaceFirst(".* in (\\d+)ms$", "$1"));
+        assertTrue(duration >= 200 && duration <= elapsed, () -> line + ", measured " + elapsed + "ms");
     }
 
 }
