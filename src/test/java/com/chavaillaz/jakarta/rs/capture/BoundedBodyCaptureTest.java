@@ -388,6 +388,21 @@ class BoundedBodyCaptureTest {
         assertEquals("{\"password\":\"***\"}", declared);
     }
 
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"UTF-16LE", "UTF-16BE", "x-UTF-16LE-BOM", "UTF-16"})
+    @DisplayName("Check a text declared as UTF-16 is filtered whichever byte comes first, with a byte order mark or not")
+    void checkContentDecodesUtf16InBothByteOrders(String charset) throws IOException {
+        // Given: the first two write no mark, the last two do
+        BoundedBodyCapture capture = new BoundedBodyCapture(NO_LIMIT);
+        capture.getSink().write("{\"password\":\"hunter2\"}".getBytes(Charset.forName(charset)));
+
+        // When
+        String result = capture.getContent(List.of(new JsonMaskingBodyFilter("password")), APPLICATION_JSON_TYPE.withCharset("UTF-16"));
+
+        // Then
+        assertEquals("{\"password\":\"***\"}", result);
+    }
+
     @Test
     @DisplayName("Check a text holding null characters is rendered as it is without filters to read it")
     void checkContentKeepsNullCharactersWithoutFilters() throws IOException {

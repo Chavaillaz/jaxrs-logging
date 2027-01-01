@@ -8,6 +8,8 @@ import static java.lang.Math.min;
 import static java.nio.charset.CodingErrorAction.REPLACE;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.nio.charset.StandardCharsets.UTF_16;
+import static java.nio.charset.StandardCharsets.UTF_16LE;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.commons.lang3.StringUtils.contains;
 
@@ -122,7 +124,7 @@ public final class BoundedBodyCapture implements LoggedBodyCapture {
 
         CharSequence body = isBinary(mediaType)
                 ? HexFormat.of().formatHex(bytes, 0, size)
-                : decode(bytes, size, charsetOf(mediaType), truncated);
+                : decode(bytes, size, charsetOf(mediaType, bytes, size), truncated);
         if (!filters.isEmpty() && contains(body, '\0')) {
             return describeUnreadable(mediaType, " with null characters");
         }
@@ -155,11 +157,15 @@ public final class BoundedBodyCapture implements LoggedBodyCapture {
      * parameter declares, or UTF-8, the default of JAX-RS, when it declares none or one this JVM lacks.
      *
      * @param mediaType The media type of the captured body, or {@code null} if unknown
+     * @param bytes     The bytes captured
+     * @param size      The number of bytes captured, at the start of the array
      * @return The charset to decode the body with
      */
-    private static Charset charsetOf(@Nullable MediaType mediaType) {
+    private static Charset charsetOf(@Nullable MediaType mediaType, byte[] bytes, int size) {
         String name = mediaType == null ? null : mediaType.getParameters().get(CHARSET_PARAMETER);
-        return name == null ? UTF_8 : Charset.forName(name, UTF_8);
+        Charset charset = name == null ? UTF_8 : Charset.forName(name, UTF_8);
+        // Without a byte order mark, Java takes the high byte to come first, whereas .NET writes the low one first
+        return UTF_16.equals(charset) && size > 1 && bytes[0] != 0 && bytes[1] == 0 ? UTF_16LE : charset;
     }
 
     /**
