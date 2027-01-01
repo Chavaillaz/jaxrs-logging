@@ -115,18 +115,24 @@ public final class BoundedBodyCapture implements LoggedBodyCapture {
      */
     @Override
     public String getContent(List<LoggedBodyFilter> filters, @Nullable MediaType mediaType) {
-        byte[] bytes = buffer.array();
-        int size = buffer.size();
-        boolean truncated = buffer.isTruncated();
+        byte[] bytes;
+        int size;
+        boolean truncated;
+        // Between two writes, as another thread may still read the entity: later ones leave these bytes as they are
+        synchronized (buffer) {
+            bytes = buffer.array();
+            size = buffer.size();
+            truncated = buffer.isTruncated();
+        }
         if (isBinary(mediaType) && !filters.isEmpty() && size > 0) {
-            return describeUnreadable(mediaType, "");
+            return describeUnreadable(mediaType, "", size, truncated);
         }
 
         CharSequence body = isBinary(mediaType)
                 ? HexFormat.of().formatHex(bytes, 0, size)
                 : decode(bytes, size, charsetOf(mediaType, bytes, size), truncated);
         if (!filters.isEmpty() && contains(body, '\0')) {
-            return describeUnreadable(mediaType, " with null characters");
+            return describeUnreadable(mediaType, " with null characters", size, truncated);
         }
         for (LoggedBodyFilter filter : filters) {
             body = filter.apply(body);
@@ -144,12 +150,14 @@ public final class BoundedBodyCapture implements LoggedBodyCapture {
      *
      * @param mediaType The media type of the captured body, or {@code null} if unknown
      * @param reason    What the filters cannot read in a body of that type, empty when it is the type itself
+     * @param size      The number of bytes captured
+     * @param truncated Whether the limit dropped bytes
      * @return The text to log, telling nothing of the body but its media type and its size
      */
-    private String describeUnreadable(@Nullable MediaType mediaType, String reason) {
+    private static String describeUnreadable(@Nullable MediaType mediaType, String reason, int size, boolean truncated) {
         String type = mediaType == null ? "an unknown type" : mediaType.getType() + "/" + mediaType.getSubtype();
         return "[body dropped: its filters cannot read " + type + reason
-                + ", " + (buffer.isTruncated() ? "more than " : "") + buffer.size() + " bytes]";
+                + ", " + (truncated ? "more than " : "") + size + " bytes]";
     }
 
     /**

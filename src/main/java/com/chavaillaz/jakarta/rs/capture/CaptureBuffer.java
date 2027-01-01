@@ -14,10 +14,11 @@ import java.util.function.BiFunction;
  * Buffer keeping in memory at most a given number of the bytes written to it, those of a body a
  * {@link BoundedBodyCapture} captures.
  * <p>
- * Written to along with the entity stream, it takes no lock, unlike a {@link java.io.ByteArrayOutputStream}: a
- * capture is confined to the thread reading or writing the entity. It hands out the array it fills rather than
- * a copy (see {@link #array()}), and cuts a body wherever it stops growing - at the limit, at the largest array
- * the JVM allocates, or where the heap cannot spare a larger one - reporting it as truncated.
+ * Written to along with the entity stream, possibly while another thread reads what it holds, such as one answering
+ * the request before its body is read to the end: each write holds its lock, which is to be held to read it as well.
+ * It hands out the array it fills rather than a copy (see {@link #array()}), and cuts a body wherever it stops
+ * growing - at the limit, at the largest array the JVM allocates, or where the heap cannot spare a larger one -
+ * reporting it as truncated.
  */
 final class CaptureBuffer extends OutputStream {
 
@@ -76,7 +77,7 @@ final class CaptureBuffer extends OutputStream {
     }
 
     @Override
-    public void write(int b) {
+    public synchronized void write(int b) {
         if (size < bytes.length || reserve(1) == 1) {
             bytes[size++] = (byte) b;
         } else {
@@ -85,7 +86,7 @@ final class CaptureBuffer extends OutputStream {
     }
 
     @Override
-    public void write(byte[] b, int off, int len) {
+    public synchronized void write(byte[] b, int off, int len) {
         checkFromIndexSize(off, len, b.length);
         int kept = reserve(len);
         if (kept < len) {

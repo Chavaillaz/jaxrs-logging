@@ -64,6 +64,10 @@ public interface LoggedBodyCapture extends AutoCloseable {
      * or written. Filters read nothing but text: given any, a body that is not text is to be left out rather than
      * rendered past them.
      * <p>
+     * A request answered before its body is read to the end, such as after a timeout, has what was read of it rendered
+     * then, possibly while another thread is still giving the sink a last part of it. A capture releasing a pooled
+     * buffer is to keep that part out of it, as the body of another request may be there by then.
+     * <p>
      * The filters a feature gives do not throw: one failing is reported on the logger of the feature, and has the
      * body replaced with {@link BoundedBodyCapture#FILTERING_FAILURE_MARKER}, which the filters after it leave as
      * it is.
