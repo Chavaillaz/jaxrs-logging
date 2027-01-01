@@ -11,7 +11,7 @@ import jakarta.ws.rs.ext.WriterInterceptorContext;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -57,6 +57,11 @@ public final class BodyCapturer {
     public static final String RENDERING_FAILURE = "Unable to log the captured body or to release the capture, the exchange itself is left unaffected";
 
     /**
+     * Message reporting a body another thread was still filtering once its exchange had to be logged.
+     */
+    public static final String WAITING_FAILURE = "The captured body is still being filtered after a second, it is left out of the logs, the exchange itself is left unaffected";
+
+    /**
      * Message reporting a body that was captured but is too large to be rendered with the memory available.
      */
     public static final String MEMORY_FAILURE = "Unable to render the captured body with the memory available, it is left out of the logs, the exchange itself is left unaffected";
@@ -80,7 +85,7 @@ public final class BodyCapturer {
      * read, or once its stream ends for an entity whose body may still be read by whoever gets it: one to be closed,
      * as an {@link InputStream}, a {@link Reader} or the {@code MappingIterator} of Jackson, a {@link Source}, and any
      * other whose provider read nothing. The handing over is given to the caller too then, to run once the exchange is
-     * done, handing over as much of the body as was read.
+     * done, handing over as much of the body as was read, or waiting for another thread doing so, a second at most.
      *
      * @param context       The context of the entity being read
      * @param configuration The body logging configuration of the entity
@@ -96,12 +101,16 @@ public final class BodyCapturer {
             return context.proceed();
         }
 
-        // Made along with the capture it hands over, and run by whichever of the end of the stream, the end of
-        // the read and the end of the exchange gets there first
+        // Run by whichever of the end of the stream, the end of the read and the end of the exchange gets there
+        // first, and ended by the handling of the body, for nobody to wait for its capture to be released as well
+        HandOver handOver = new HandOver();
+        Consumer<@Nullable String> handling = handler.andThen(body -> handOver.end());
+
+        // Made along with the capture it copies the body to
         AtomicReference<@Nullable CapturingInputStream> capturing = new AtomicReference<>();
         LoggedBodyCapture capture = start(configuration, started -> {
-            Runnable handOver = once(() -> end(started, configuration, context, handler));
-            capturing.set(new CapturingInputStream(context.getInputStream(), started.getSink(), handOver));
+            Runnable ending = () -> handOver.run(() -> end(started, configuration, context, handling));
+            capturing.set(new CapturingInputStream(context.getInputStream(), started.getSink(), ending));
             context.setInputStream(capturing.get());
         });
         CapturingInputStream input = capturing.get();
@@ -114,7 +123,12 @@ public final class BodyCapturer {
             Object entity = context.proceed();
             streaming = entity instanceof AutoCloseable || entity instanceof Source || input.isAtStart();
             if (streaming) {
-                streamed.accept(entity, input::end);
+                streamed.accept(entity, () -> {
+                    input.end();
+                    if (!handOver.await()) {
+                        report(log, WAITING_FAILURE, new TimeoutException());
+                    }
+                });
             }
             return entity;
         } finally {
@@ -199,21 +213,6 @@ public final class BodyCapturer {
                 capture.close();
             }
         });
-    }
-
-    /**
-     * Makes the given action run once at most, however many times, and from however many threads, it is run.
-     *
-     * @param action The action to run once
-     * @return The action running the given one once
-     */
-    private static Runnable once(Runnable action) {
-        AtomicBoolean ran = new AtomicBoolean();
-        return () -> {
-            if (ran.compareAndSet(false, true)) {
-                action.run();
-            }
-        };
     }
 
     /**

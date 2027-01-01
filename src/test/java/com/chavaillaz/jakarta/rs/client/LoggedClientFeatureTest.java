@@ -12,6 +12,8 @@ import static com.chavaillaz.jakarta.rs.internal.BodyCapturer.MEMORY_FAILURE;
 import static com.chavaillaz.jakarta.rs.internal.Sanitizer.REQUEST_ID_MAX_LENGTH;
 import static jakarta.ws.rs.HttpMethod.POST;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.time.Duration.ofSeconds;
+import static java.util.concurrent.CompletableFuture.runAsync;
 import static org.apache.commons.lang3.StringUtils.LF;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -20,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -60,6 +63,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.logging.log4j.core.LogEvent;
@@ -848,6 +853,34 @@ class LoggedClientFeatureTest extends AbstractFilterTest {
         LogEvent event = listAppender.findFirstMessage("Response body");
         assertNotNull(event);
         assertTrue(event.getMessage().getFormattedMessage().endsWith(LF + "Received content"));
+    }
+
+    @Test
+    @DisplayName("Check closing a response read as a stream does not wait for another thread filtering its body")
+    void checkStreamedResponseClosedWhileFiltered() throws Exception {
+        // Given: a body read by another thread, whose filter only ends once its stream is closed
+        CountDownLatch filtering = new CountDownLatch(1);
+        CompletableFuture<Void> closed = new CompletableFuture<>();
+        LoggedClientFeature bodyLoggingFeature = LoggedClientFeature.builder()
+                .logResponseBody()
+                .bodyFilters(body -> {
+                    filtering.countDown();
+                    closed.join();
+                })
+                .build();
+        ReaderInterceptorContext context = readerContext("Received content");
+        doAnswer(invocation -> context.getInputStream()).when(context).proceed();
+        InputStream entity = (InputStream) bodyLoggingFeature.captureResponseBody(context);
+        CompletableFuture<Void> reading = runAsync(() -> assertDoesNotThrow(entity::readAllBytes));
+        filtering.await();
+
+        // When
+        assertTimeoutPreemptively(ofSeconds(5), entity::close);
+        closed.complete(null);
+
+        // Then
+        reading.join();
+        assertNotNull(listAppender.findFirstMessage("Response body"));
     }
 
     @Test

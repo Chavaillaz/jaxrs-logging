@@ -13,13 +13,17 @@ import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.HEADER;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.QUERY;
 import static com.chavaillaz.jakarta.rs.RequestState.START_PROPERTY;
+import static com.chavaillaz.jakarta.rs.internal.BodyCapturer.WAITING_FAILURE;
 import static jakarta.ws.rs.RuntimeType.SERVER;
 import static jakarta.ws.rs.core.MediaType.SERVER_SENT_EVENTS;
 import static jakarta.ws.rs.core.MediaType.TEXT_PLAIN;
 import static jakarta.ws.rs.core.MediaType.TEXT_XML;
+import static java.lang.Thread.State.TIMED_WAITING;
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.util.concurrent.CompletableFuture.runAsync;
 import static java.util.concurrent.TimeUnit.MINUTES;
 import static org.apache.commons.lang3.StringUtils.LF;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -82,6 +86,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 import java.util.stream.Stream;
 import javax.xml.transform.Source;
 import javax.xml.transform.stream.StreamSource;
@@ -95,6 +100,7 @@ import org.jboss.resteasy.mock.MockHttpResponse;
 import org.jboss.resteasy.specimpl.ResteasyUriInfo;
 import org.jboss.resteasy.spi.Dispatcher;
 import org.jboss.resteasy.spi.ResteasyProviderFactory;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -109,6 +115,8 @@ import org.slf4j.MDC;
 import org.slf4j.event.Level;
 
 import com.chavaillaz.jakarta.rs.capture.DelegatingBodyCapture;
+import com.chavaillaz.jakarta.rs.capture.LoggedBodyCapture;
+import com.chavaillaz.jakarta.rs.filter.LoggedBodyFilter;
 import com.chavaillaz.jakarta.rs.mdc.MdcPropagation;
 
 /**
@@ -672,6 +680,123 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
     }
 
     @Test
+    @DisplayName("Check a body still filtered as another thread answers its request is waited for, and logged")
+    void checkBodyFilteredWhileAnsweringLogged() throws Exception {
+        // When: its filters only end once the thread answering waits for them
+        MockHttpResponse response = answerWhileFiltering(LoggedFeatureContainerTest::waitingFor);
+
+        // Then
+        assertEquals("late", response.getContentAsString());
+        assertEquals("Received POST /suspended" + LF + "hello", received().getMessage().getFormattedMessage());
+        assertEquals("hello", processed().getContextData().getValue("request-body"));
+    }
+
+    @Test
+    @DisplayName("Check a body whose filters wait for the answer to its request is left out of the logs, and the request answered")
+    void checkBodyFilteredUntilAnsweredLeftOut() throws Exception {
+        // When: its filters only end once the thread answering is done
+        MockHttpResponse response = answerWhileFiltering(answer -> runAsync(answer).join());
+
+        // Then
+        assertEquals("late", response.getContentAsString());
+        assertEquals("Received POST /suspended", received().getMessage().getFormattedMessage());
+        assertNull(processed().getContextData().getValue("request-body"));
+        assertEquals(1, lines(WAITING_FAILURE));
+    }
+
+    @Test
+    @DisplayName("Check an answer interrupted as it waits for the body goes on waiting for it, and is left interrupted")
+    void checkInterruptedAnswerWaiting() throws Exception {
+        // Given
+        CompletableFuture<Boolean> interrupted = new CompletableFuture<>();
+
+        // When: the filters of the body still run a while after the interruption
+        MockHttpResponse response = answerWhileFiltering(answer -> {
+            Thread answering = waitingFor(() -> {
+                answer.run();
+                interrupted.complete(Thread.currentThread().isInterrupted());
+            });
+            answering.interrupt();
+            assertDoesNotThrow(() -> answering.join(100));
+        });
+
+        // Then
+        assertEquals("late", response.getContentAsString());
+        assertEquals("Received POST /suspended" + LF + "hello", received().getMessage().getFormattedMessage());
+        assertTrue(interrupted.join());
+    }
+
+    @Test
+    @DisplayName("Check a body is logged without waiting for another thread to release its capture")
+    void checkCaptureReleasedWhileAnsweringNotWaitedFor() throws Exception {
+        // Given: a capture only released once the request is answered
+        SuspendedResource resource = new SuspendedResource();
+
+        // When
+        MockHttpResponse response = serveSuspended(resource, limit -> new DelegatingBodyCapture(limit) {
+            @Override
+            public void close() {
+                runAsync(resource::answer).join();
+            }
+        });
+
+        // Then
+        assertEquals("late", response.getContentAsString());
+        assertEquals("Received POST /suspended" + LF + "hello", received().getMessage().getFormattedMessage());
+        assertEquals(0, lines(WAITING_FAILURE));
+    }
+
+    /**
+     * Runs the given action in another thread, until that thread waits or is done.
+     *
+     * @param action The action to run
+     * @return The thread running it
+     */
+    private static Thread waitingFor(Runnable action) {
+        Thread thread = new Thread(action);
+        thread.start();
+        while (thread.isAlive() && thread.getState() != TIMED_WAITING) {
+            Thread.onSpinWait();
+        }
+        return thread;
+    }
+
+    /**
+     * Serves a request answered while its body is filtered.
+     *
+     * @param filtering What to do with the action answering the request, which another thread has to run, as the body
+     *                  is being filtered
+     * @return The response
+     */
+    private static MockHttpResponse answerWhileFiltering(Consumer<Runnable> filtering) throws Exception {
+        SuspendedResource resource = new SuspendedResource();
+        return serveSuspended(resource, limit -> new DelegatingBodyCapture(limit) {
+            @Override
+            public @Nullable String getContent(List<LoggedBodyFilter> filters, @Nullable MediaType mediaType) {
+                filtering.accept(resource::answer);
+                return super.getContent(filters, mediaType);
+            }
+        });
+    }
+
+    /**
+     * Serves a request the given resource leaves to another thread to answer.
+     *
+     * @param resource The resource serving the request
+     * @param captures The creation of the capture of its body, which has that thread answer
+     * @return The response
+     */
+    private static MockHttpResponse serveSuspended(SuspendedResource resource, IntFunction<LoggedBodyCapture> captures) throws Exception {
+        Dispatcher suspending = dispatcherWith(LoggedFeatureConfiguration.builder()
+                .bodyCapture(captures)
+                .build());
+        suspending.getRegistry().addSingletonResource(resource);
+        return serveAsynchronously(suspending, MockHttpRequest.post("/suspended")
+                .contentType(TEXT_PLAIN)
+                .content("hello".getBytes(UTF_8)));
+    }
+
+    @Test
     @DisplayName("Check the secrets of bodies without a content type are not logged, no filter being able to mask them")
     void checkSecretsOfUntypedBodiesNotLogged() throws Exception {
         // Given: a client sending no content type, to a resource declaring none
@@ -1075,6 +1200,29 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
                 words++;
             }
             return "words " + words;
+        }
+
+    }
+
+    /**
+     * Reads its entity by itself, and leaves it to another thread to answer its request.
+     */
+    @Path("/suspended")
+    @Logged(@LoggedBody(value = {LOG, LoggedBody.LogType.MDC}, directions = REQUEST))
+    public static class SuspendedResource {
+
+        private volatile AsyncResponse response;
+
+        @POST
+        @Consumes(TEXT_PLAIN)
+        @Produces(TEXT_PLAIN)
+        public void read(InputStream upload, @Suspended AsyncResponse response) throws IOException {
+            this.response = response;
+            upload.readAllBytes();
+        }
+
+        void answer() {
+            response.resume("late");
         }
 
     }
