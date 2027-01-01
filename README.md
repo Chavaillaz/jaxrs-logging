@@ -120,6 +120,10 @@ failed request logged at the same level as a successful one is a line nobody is 
 library is the one place that already knows which it was. Set `responseLevel` in the
 [configuration](#configuration) to fit your own conventions.
 
+Only the requests matched to a resource method are logged, and returned their identifier. One answered before that,
+with a `404`, `405`, `406` or `415` of the runtime or by a `@PreMatching` filter, has neither, whatever class its path
+belongs to.
+
 A response that fails to be written - an entity that cannot be serialized, a stream failing or a client leaving
 halfway - is logged as a `500` whatever the resource method answered, in MDC and for the level too, with the
 class and message of the exception, which no [body filter](#body-filters) rewrites:
