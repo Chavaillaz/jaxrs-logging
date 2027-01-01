@@ -3,8 +3,8 @@ package com.chavaillaz.jakarta.rs;
 import static org.apache.logging.log4j.core.layout.PatternLayout.createDefaultLayout;
 
 import java.io.Serializable;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.apache.logging.log4j.core.Appender;
 import org.apache.logging.log4j.core.Core;
@@ -25,7 +25,10 @@ public class InMemoryAppender extends AbstractAppender {
 
     public static final String APPENDER_NAME = "InMemoryAppender";
 
-    protected final List<LogEvent> messages = new ArrayList<>();
+    /**
+     * The messages received, possibly from several threads at once, such as one answering a request another serves.
+     */
+    protected final List<LogEvent> messages = new CopyOnWriteArrayList<>();
 
     protected InMemoryAppender(String name, Filter filter, Layout<? extends Serializable> layout) {
         super(name, filter, layout, false, Property.EMPTY_ARRAY);

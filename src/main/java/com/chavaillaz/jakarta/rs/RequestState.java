@@ -413,11 +413,14 @@ final class RequestState {
 
     /**
      * Has the request body the resource method reads by itself handed over, as far as it read it, if its
-     * stream has not ended already: its request is being answered, and the lines logging it are due.
+     * stream has not ended already: its request is being answered, and the lines logging it are due. Another thread
+     * that just ended it may still be filtering it, and is waited for, a second at most.
      */
     void endStreamedRequestBody() {
         Runnable handOver = streamedRequestBody;
         if (handOver != null) {
+            // Run once, for the second line not to wait again for a body the first one gave up waiting for
+            streamedRequestBody = null;
             handOver.run();
         }
     }

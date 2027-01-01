@@ -244,6 +244,7 @@ memory left is left out of the logs: logging it fails neither way the request it
 A body is captured while its entity is read or written. Some parameters leave the reading to the resource method,
 an `InputStream`, a `Reader`, a `Source` or the `MappingIterator` of Jackson for example: such a request is logged
 as received once it is answered, with its body as far as the method read it and, like any other, up to the `limit`.
+An answer given while another thread runs the [filters](#body-filters) of that body waits for them, a second at most.
 
 Only Jersey reads a form with its providers for `@FormParam` parameters. On the other runtimes, its body is not
 logged unless the method takes the form as its entity, a `MultivaluedMap<String, String>` for example.
