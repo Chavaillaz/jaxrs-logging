@@ -106,8 +106,8 @@ class MethodResolverTest extends AbstractFilterTest {
 
         MethodConfiguration configuration = resolver.resolve(resourceInfo);
 
-        assertTrue(configuration.body(REQUEST).isActive());
-        assertEquals(configuration.body(REQUEST), configuration.body(RESPONSE));
+        assertTrue(configuration.requestBody().isActive());
+        assertEquals(configuration.requestBody(), configuration.responseBody());
         assertTrue(configuration.capturesBodies());
     }
 
@@ -118,8 +118,8 @@ class MethodResolverTest extends AbstractFilterTest {
 
         MethodConfiguration configuration = resolver.resolve(resourceInfo);
 
-        assertEquals(Set.of(LOG), configuration.body(REQUEST).types());
-        assertFalse(configuration.body(RESPONSE).isActive());
+        assertEquals(Set.of(LOG), configuration.requestBody().types());
+        assertFalse(configuration.responseBody().isActive());
     }
 
     @Test
@@ -129,8 +129,8 @@ class MethodResolverTest extends AbstractFilterTest {
 
         MethodConfiguration configuration = resolver.resolve(resourceInfo);
 
-        assertFalse(configuration.body(REQUEST).isActive());
-        assertEquals(Set.of(LOG), configuration.body(RESPONSE).types());
+        assertFalse(configuration.requestBody().isActive());
+        assertEquals(Set.of(LOG), configuration.responseBody().types());
     }
 
     @Test
@@ -141,8 +141,8 @@ class MethodResolverTest extends AbstractFilterTest {
 
         MethodConfiguration configuration = resolver.resolve(resourceInfo);
 
-        assertEquals(Set.of(LOG), configuration.body(REQUEST).types());
-        assertFalse(configuration.body(RESPONSE).isActive());
+        assertEquals(Set.of(LOG), configuration.requestBody().types());
+        assertFalse(configuration.responseBody().isActive());
     }
 
     @ParameterizedTest(name = "{0}")
@@ -152,7 +152,7 @@ class MethodResolverTest extends AbstractFilterTest {
         // The first one used to win among those for a single direction, and the last one among those for both
         setup(methodName);
 
-        assertEquals(Set.of(LOG), resolver.resolve(resourceInfo).body(REQUEST).types());
+        assertEquals(Set.of(LOG), resolver.resolve(resourceInfo).requestBody().types());
     }
 
     @Test
@@ -212,8 +212,8 @@ class MethodResolverTest extends AbstractFilterTest {
         MethodConfiguration configuration = resolver.resolve(resourceInfo);
 
         // Then
-        assertEquals(DEFAULT_LIMIT, configuration.body(REQUEST).limit());
-        assertEquals(DEFAULT_LIMIT, configuration.body(RESPONSE).limit());
+        assertEquals(DEFAULT_LIMIT, configuration.requestBody().limit());
+        assertEquals(DEFAULT_LIMIT, configuration.responseBody().limit());
     }
 
     @Test
@@ -298,8 +298,8 @@ class MethodResolverTest extends AbstractFilterTest {
 
         MethodConfiguration configuration = resolver.resolve(resourceInfo);
 
-        assertFalse(configuration.body(REQUEST).isActive());
-        assertFalse(configuration.body(RESPONSE).isActive());
+        assertFalse(configuration.requestBody().isActive());
+        assertFalse(configuration.responseBody().isActive());
     }
 
     @Test
@@ -321,8 +321,8 @@ class MethodResolverTest extends AbstractFilterTest {
         ResourceInfo second = resourceInfo(OtherSharedInterfaceResource.class);
 
         // When
-        LoggedBodyConfiguration firstConfiguration = resolver.resolve(first).body(REQUEST);
-        LoggedBodyConfiguration secondConfiguration = resolver.resolve(second).body(REQUEST);
+        LoggedBodyConfiguration firstConfiguration = resolver.resolve(first).requestBody();
+        LoggedBodyConfiguration secondConfiguration = resolver.resolve(second).requestBody();
 
         // Then
         assertEquals(Set.of(MDC), firstConfiguration.types());
