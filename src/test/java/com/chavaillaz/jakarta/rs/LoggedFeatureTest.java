@@ -16,6 +16,7 @@ import static com.chavaillaz.jakarta.rs.LoggedField.RESOURCE_METHOD;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_BODY;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_STATUS;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.HEADER;
+import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.QUERY;
 import static com.chavaillaz.jakarta.rs.capture.BoundedBodyCapture.FILTERING_FAILURE_MARKER;
 import static com.chavaillaz.jakarta.rs.internal.BodyCapturer.FILTER_FAILURE;
@@ -65,6 +66,8 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.FeatureContext;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.UriInfo;
 import jakarta.ws.rs.ext.ContextResolver;
 import jakarta.ws.rs.ext.InterceptorContext;
 import jakarta.ws.rs.ext.Providers;
@@ -812,6 +815,31 @@ class LoggedFeatureTest extends AbstractFilterTest {
         // Then
         assertNull(MDC.get("password"));
         assertEquals("news", MDC.get("topic"));
+    }
+
+    @Test
+    @DisplayName("Check a query the container fails to read costs the request neither its other mappings nor its secrets")
+    void checkUnreadableQueryLeavesOtherMappings() throws Exception {
+        setupTest(AnnotatedResource.class, "mappedQueryAndPath");
+
+        // Given: a container failing each time it is asked for the query, unlike RESTEasy, with the URI in its message
+        UriInfo uriInfo = mock(UriInfo.class);
+        doReturn("/files/report").when(uriInfo).getPath();
+        doReturn(new MultivaluedHashMap<>(Map.of("name", "report"))).when(uriInfo).getPathParameters();
+        doThrow(new IllegalArgumentException("/files/report?access_token=secret")).when(uriInfo).getQueryParameters();
+        PreMatchContainerRequestContext requestContext = spy(getRequestContext());
+        doReturn(uriInfo).when(requestContext).getUriInfo();
+
+        // When
+        loggingFilter.filter(requestContext);
+
+        // Then
+        assertEquals("report", MDC.get("file"));
+        assertFalse(listAppender.getMessages().isEmpty());
+        listAppender.getMessages().forEach(event -> {
+            assertFalse(event.getMessage().getFormattedMessage().contains("secret"));
+            assertNull(event.getThrown());
+        });
     }
 
     @Test
@@ -2725,6 +2753,11 @@ class LoggedFeatureTest extends AbstractFilterTest {
         @Logged
         @LoggedMapping(type = QUERY, mdcKey = "trace", paramNames = {"trace-id", "trace-id", "correlation-id"})
         void duplicatedParameterNames();
+
+        @Logged
+        @LoggedMapping(type = QUERY, mdcKey = "version", paramNames = "version")
+        @LoggedMapping(type = PATH, mdcKey = "file", paramNames = "name")
+        void mappedQueryAndPath();
 
         @LoggedBody(value = LogType.LOG, limit = -2)
         void invalidLimit();

@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -112,13 +113,16 @@ final class RequestDescriber {
      * @param requestId The identifier obtained for the request, {@code null} if there is none, made fit to
      *                  be logged here as it may come from the client (see
      *                  {@link Sanitizer#requestIdOf(String)})
+     * @param query     What reads the query parameters of the request, by name, once its identifier and its path are
+     *                  handed over, for a failure to do so to be logged with them
      * @param output    What to do with each field, given its value
      */
-    void describe(ContainerRequestContext request, ResourceInfo resource, @Nullable String requestId, BiConsumer<LoggedField, @Nullable String> output) {
+    void describe(ContainerRequestContext request, ResourceInfo resource, @Nullable String requestId,
+                  Supplier<Map<String, List<String>>> query, BiConsumer<LoggedField, @Nullable String> output) {
         UriInfo uriInfo = request.getUriInfo();
         output.accept(REQUEST_ID, requestIdOf(requestId));
         output.accept(REQUEST_URI, sanitize(describePath(uriInfo)));
-        output.accept(REQUEST_PARAMETERS, sanitize(describeQuery(uriInfo.getQueryParameters())));
+        output.accept(REQUEST_PARAMETERS, sanitize(describeQuery(query.get())));
         output.accept(REQUEST_METHOD, sanitize(request.getMethod()));
         Class<?> resourceClass = resource.getResourceClass();
         if (resourceClass != null) {
