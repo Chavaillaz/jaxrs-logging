@@ -38,6 +38,33 @@ The API is annotated with [JSpecify](https://jspecify.dev): every package is `@N
 parameter, return value and field is non-null unless explicitly marked `@Nullable`, so static analysis tools
 (IDE inspections, NullAway, the Checker Framework, ...) can catch null-safety issues in your code at build time.
 
+### Snapshots
+
+Every push to `master` passing the code quality checks publishes its snapshot, under the version of its POM, to
+[GitHub Packages](https://github.com/chavaillaz/jaxrs-logging/packages), for an application to try a change before
+its release. Maven downloads the latest build of that version once it looks for a newer one: once a day, or at every
+build run with `-U`. GitHub asks for a token to download from it, even for a public package: a personal access token
+(classic) with the `read:packages` scope, which goes in the settings of Maven (`~/.m2/settings.xml`) under the
+identifier of the repository the application declares:
+
+```xml
+<repository>
+    <id>github-jaxrs-logging</id>
+    <url>https://maven.pkg.github.com/chavaillaz/jaxrs-logging</url>
+    <releases>
+        <enabled>false</enabled>
+    </releases>
+</repository>
+```
+
+```xml
+<server>
+    <id>github-jaxrs-logging</id>
+    <username>YOUR_GITHUB_USERNAME</username>
+    <password>YOUR_TOKEN</password>
+</server>
+```
+
 ## Compatibility
 
 A runtime scanning the application for providers discovers `LoggedFeature`; any other has the application
