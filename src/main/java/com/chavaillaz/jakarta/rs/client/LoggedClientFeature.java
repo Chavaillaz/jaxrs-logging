@@ -79,6 +79,9 @@ import com.chavaillaz.jakarta.rs.internal.OwnRequestId;
  *     <li>{@code Calling [method] [uri]}, once the request is about to be sent</li>
  *     <li>{@code Called [method] [uri] with status [status] in [duration]ms}, once the response is received</li>
  * </ul>
+ * A call that gets no response has no {@code Called} line, as JAX-RS runs no response filter for it: its
+ * {@code ProcessingException} is left to the calling code to log.
+ * <p>
  * It propagates the identifier of the current request (see {@link LoggedField#REQUEST_ID}) to the service
  * called, in its {@value LoggedFeature#REQUEST_ID_HEADER} header by default, so both sides of a call are logged
  * under one identifier: a call made outside of a request is given a random one, which the lines logging it carry.
