@@ -55,11 +55,12 @@ register it. The library runs on these, smoke-tested with the same resources on 
 
 Quarkus and CXF answer an exception no `ExceptionMapper` handles outside of JAX-RS, so the request failing with
 it is not logged as `Processed ...`, nor as `Received ...` if its method reads the body itself, which an
-`ExceptionMapper<Throwable>` of the application avoids. Jersey serves a `HEAD` request as a `GET` one, which is
-how it is logged. CXF builds the sub-resource a locator returns when it is first requested, out of reach of
-`LoggedFeature`, a JAX-RS dynamic feature, unless it resolves it statically from the class the locator declares it
-returns: `setStaticSubresourceResolution(true)` on the `JAXRSServerFactoryBean`, or `jaxrs.static.subresources`
-set to `true` for its servlet.
+`ExceptionMapper<Throwable>` of the application avoids. Jersey logs such a request as a `500`, but the server itself
+answers it, without the request identifier: the same mapper gets it returned. Jersey also serves a `HEAD` request as a
+`GET` one, which is how it is logged. CXF builds the sub-resource a locator returns when it is first requested, out of
+reach of `LoggedFeature`, a JAX-RS dynamic feature, unless it resolves it statically from the class the locator
+declares it returns: `setStaticSubresourceResolution(true)` on the `JAXRSServerFactoryBean`, or
+`jaxrs.static.subresources` set to `true` for its servlet.
 
 Quarkus REST shows the library nothing of a response streamed from a `Multi` or through a `SseEventSink`: such
 a request is not logged as `Processed ...`, and its identifier is not returned. CXF describes the response of a
@@ -159,7 +160,8 @@ The identifier the request was logged under is also returned to the caller as `X
 that identifier only exists on the server: a caller reporting "your API returned a 500 at about 14:32"
 leaves whoever picks up the report searching by timestamp, while a caller quoting the identifier from the
 response points straight at the request. A header already set by the application (or by a gateway in front
-of it) is left alone. The [configuration](#configuration) reads and returns it in another header with
+of it) is left alone. Some runtimes answer an exception no `ExceptionMapper` handles without it (see
+[Compatibility](#compatibility)). The [configuration](#configuration) reads and returns it in another header with
 `requestIdHeader`, or stops returning it with `withoutReturnedRequestId()`.
 
 A `Response` the application keeps to answer several requests, in a constant or a cache, returns each of them
