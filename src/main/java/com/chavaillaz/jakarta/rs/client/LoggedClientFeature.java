@@ -7,6 +7,7 @@ import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_ID;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.QUERY;
 import static com.chavaillaz.jakarta.rs.capture.LoggedBodyCapture.DEFAULT_LIMIT;
+import static com.chavaillaz.jakarta.rs.capture.LoggedBodyCapture.checkLimit;
 import static com.chavaillaz.jakarta.rs.filter.MaskingBodyFilter.DEFAULT_MASK;
 import static com.chavaillaz.jakarta.rs.internal.Sanitizer.requestIdOf;
 import static jakarta.ws.rs.Priorities.ENTITY_CODER;
@@ -408,18 +409,6 @@ public final class LoggedClientFeature implements Feature {
          */
         public LoggedClientFeature build() {
             return new LoggedClientFeature(this);
-        }
-
-        /**
-         * Checks the given body size limit, which is rejected here rather than by the capture it is given to:
-         * there, it would fail every call, and leave every body out of the logs.
-         *
-         * @param limit The maximum size of the body to be logged in bytes, or {@code -1} for no limit
-         * @return The limit, valid
-         * @throws IllegalArgumentException if the limit is lower than {@code -1}
-         */
-        private static int checkLimit(int limit) {
-            return LoggedBodyCapture.checkLimit(limit);
         }
 
         /**

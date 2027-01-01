@@ -278,15 +278,6 @@ final class RequestState {
     }
 
     /**
-     * Indicates whether the {@code "Received ..."} line has already been logged, see {@link #requestLogged}.
-     *
-     * @return {@code true} if the request has already been logged, {@code false} otherwise
-     */
-    boolean isRequestLogged() {
-        return requestLogged.get();
-    }
-
-    /**
      * Records that this request has been completed, see {@link #completed}.
      *
      * @return {@code true} if this call was the one that completed it, {@code false} if it already was

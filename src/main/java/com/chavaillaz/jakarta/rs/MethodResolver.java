@@ -160,16 +160,6 @@ final class MethodResolver {
                                LoggedBodyConfiguration requestBody, LoggedBodyConfiguration responseBody) {
 
         /**
-         * Gets the body logging configuration of the given direction.
-         *
-         * @param direction The direction
-         * @return The body logging configuration, never {@code null}
-         */
-        LoggedBodyConfiguration body(Direction direction) {
-            return direction == REQUEST ? requestBody : responseBody;
-        }
-
-        /**
          * Indicates whether a body is captured in either direction.
          *
          * @return {@code true} if a body is captured, {@code false} otherwise

@@ -435,8 +435,8 @@ class LoggedFeatureTest extends AbstractFilterTest {
         loggingFilter.filter(requestContext, getEmptyResponseContext(requestContext));
 
         // Then: logged as the annotations of the method say, which no callback read again
-        assertTrue(loggingFilter.getMethod().body(REQUEST).isActive());
-        assertEquals(loggingFilter.getMethod().body(REQUEST), loggingFilter.getMethod().body(RESPONSE));
+        assertTrue(loggingFilter.getMethod().requestBody().isActive());
+        assertEquals(loggingFilter.getMethod().requestBody(), loggingFilter.getMethod().responseBody());
         assertEquals(INPUT, getMdcLogged(REQUEST_BODY));
         assertEquals("bodyAsMdc", getMdcLogged(RESOURCE_METHOD));
         verifyNoInteractions(resourceInfo);
