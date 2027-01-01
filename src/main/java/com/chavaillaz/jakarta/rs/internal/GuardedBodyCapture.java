@@ -31,8 +31,9 @@ import com.chavaillaz.jakarta.rs.filter.LoggedBodyFilter;
  *     the filters after it leave as it is: a filter that threw has not finished redacting, so what it was working
  *     on must not be logged.</li>
  * </ul>
- * The sink also stops receiving anything once the capture is released, as an entity read as a stream can go on
- * being read after its body was handed over, which would otherwise fill a capture nobody reads.
+ * The sink also stops receiving anything once the body is rendered or the capture released, as an entity read as a
+ * stream can go on being read, possibly on another thread, while its body is handed over and after: that would
+ * otherwise fill a capture being rendered, then one nobody reads.
  *
  * @see BodyCapturer
  */
@@ -62,10 +63,12 @@ final class GuardedBodyCapture implements LoggedBodyCapture {
     /**
      * {@inheritDoc}
      * <p>
-     * Leaves the body out of the logs once the sink failed, and hands the given filters to the capture guarded.
+     * Stops the sink first, so nothing but a write under way reaches a capture being rendered. Leaves the body out of
+     * the logs once the sink failed, and hands the given filters to the capture guarded.
      */
     @Override
     public @Nullable String getContent(List<LoggedBodyFilter> filters, @Nullable MediaType mediaType) {
+        sink.stopped = true;
         if (sink.failed) {
             return null;
         }
@@ -78,25 +81,26 @@ final class GuardedBodyCapture implements LoggedBodyCapture {
     /**
      * {@inheritDoc}
      * <p>
-     * Stops the sink first, so nothing reaches a capture being released.
+     * Stops the sink first, so nothing but a write under way reaches a capture being released.
      */
     @Override
     public void close() {
-        sink.released = true;
+        sink.stopped = true;
         capture.close();
     }
 
     /**
-     * Sink forwarding everything to the one of the guarded capture until that one fails or the capture is
-     * released. Each method forwards directly, as it runs once per chunk of the entity. Confined to the thread
-     * reading or writing the entity but for the release, possibly on another thread, hence the volatile flag.
+     * Sink forwarding everything to the one of the guarded capture until that one fails or the capture is rendered
+     * or released. Each method forwards directly, as it runs once per chunk of the entity. Confined to the thread
+     * reading or writing the entity but for its two flags, as another thread may render the capture and release it,
+     * hence volatile. That thread never waits for a write under way, which may last: the sink is the application's.
      */
     private static final class GuardedSink extends OutputStream {
 
         private final OutputStream sink;
         private final Logger log;
-        private boolean failed;
-        private volatile boolean released;
+        private volatile boolean failed;
+        private volatile boolean stopped;
 
         private GuardedSink(OutputStream sink, Logger log) {
             this.sink = sink;
@@ -151,10 +155,10 @@ final class GuardedBodyCapture implements LoggedBodyCapture {
         /**
          * Indicates whether the sink of the guarded capture is still to be written to.
          *
-         * @return {@code true} if it neither failed nor was released, {@code false} otherwise
+         * @return {@code true} if it neither failed nor was stopped, {@code false} otherwise
          */
         private boolean isOpen() {
-            return !failed && !released;
+            return !failed && !stopped;
         }
 
         /**

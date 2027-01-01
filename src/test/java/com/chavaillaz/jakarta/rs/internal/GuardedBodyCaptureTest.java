@@ -23,6 +23,7 @@ import java.io.OutputStream;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.DisplayName;
@@ -231,6 +232,30 @@ class GuardedBodyCaptureTest extends AbstractFilterTest {
         // Then: nothing reached the capture, as what it would collect from now on could never be logged
         assertEquals(0, writesAfterRelease.get());
         assertEquals(0, reports(CAPTURE_FAILURE));
+    }
+
+    @Test
+    @DisplayName("Check nothing more of the body reaches a capture being rendered")
+    void checkRenderingStopsTheSink() throws IOException {
+        // Given: an entity whose reading goes on while its body is rendered
+        AtomicReference<OutputStream> sink = new AtomicReference<>();
+        GuardedBodyCapture capture = new GuardedBodyCapture(new DelegatingBodyCapture(NO_LIMIT) {
+
+            @Override
+            public String getContent(List<LoggedBodyFilter> filters, MediaType mediaType) {
+                assertDoesNotThrow(() -> sink.get().write(" read later".getBytes(UTF_8)));
+                return super.getContent(filters, mediaType);
+            }
+
+        }, log);
+        sink.set(capture.getSink());
+        sink.get().write("body".getBytes(UTF_8));
+
+        // When
+        String content = capture.getContent(List.of(), TEXT_PLAIN_TYPE);
+
+        // Then
+        assertEquals("body", content);
     }
 
     static Stream<Throwable> filterFailures() {

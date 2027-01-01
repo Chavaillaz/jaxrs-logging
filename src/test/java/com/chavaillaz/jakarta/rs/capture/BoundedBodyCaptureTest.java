@@ -19,10 +19,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import jakarta.ws.rs.core.MediaType;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.lang.management.ManagementFactory;
 import java.nio.charset.Charset;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.sun.management.ThreadMXBean;
 import org.junit.jupiter.api.DisplayName;
@@ -139,6 +141,29 @@ class BoundedBodyCaptureTest {
         // Then
         assertEquals("Café", result);
         assertFalse(((CaptureBuffer) capture.getSink()).isTruncated());
+    }
+
+    @Test
+    @DisplayName("Check content waits for what another thread is writing of it")
+    void checkContentWaitsForWrite() throws Exception {
+        // Given: a request answered while another thread writes what it read of the body, as the lock it holds tells
+        BoundedBodyCapture capture = new BoundedBodyCapture(-1);
+        OutputStream sink = capture.getSink();
+        AtomicReference<String> result = new AtomicReference<>();
+        Thread answering = new Thread(() -> result.set(capture.getContent(List.of(), null)));
+
+        // When
+        synchronized (sink) {
+            answering.start();
+            while (answering.isAlive() && answering.getState() != Thread.State.BLOCKED) {
+                Thread.onSpinWait();
+            }
+            sink.write("Café".getBytes(UTF_8));
+        }
+        answering.join();
+
+        // Then
+        assertEquals("Café", result.get());
     }
 
     @Test

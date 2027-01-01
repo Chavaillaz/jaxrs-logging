@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 import java.util.Arrays;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -167,6 +168,28 @@ class CaptureBufferTest {
         assertArrayEquals(copyOf(large, 4096), copyOf(buffer.array(), buffer.size()));
         assertTrue(buffer.isTruncated());
         assertEquals(3, resizes.get());
+    }
+
+    @Test
+    @DisplayName("Check a write holds the lock of the buffer, for another thread to read it between two writes")
+    void checkWriteHoldsLock() {
+        // Given
+        AtomicReference<CaptureBuffer> buffer = new AtomicReference<>();
+        AtomicInteger locked = new AtomicInteger();
+        buffer.set(new CaptureBuffer(NO_LIMIT, MAX_CAPACITY, (bytes, length) -> {
+            if (Thread.holdsLock(buffer.get())) {
+                locked.incrementAndGet();
+            }
+            return copyOf(bytes, length);
+        }));
+
+        // When: a write of each kind has the array grow
+        buffer.get().write(new byte[INITIAL_CAPACITY], 0, INITIAL_CAPACITY);
+        buffer.get().write('!');
+        buffer.get().write(new byte[INITIAL_CAPACITY], 0, INITIAL_CAPACITY);
+
+        // Then
+        assertEquals(2, locked.get());
     }
 
     @Test
