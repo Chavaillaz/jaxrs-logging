@@ -602,6 +602,9 @@ as on the server side, which `responseLevel` of its builder changes. The roles a
 the downstream service failing, which is this application's problem to react to, and a 4xx means this
 application sent something that service rejected - a bug on this side rather than somebody else's typo.
 
+A call that gets no response, refused or timed out for instance, has no `Called ...` line, as JAX-RS runs no response
+filter for it: the calling code gets a `ProcessingException`, which is its own to log.
+
 If body logging is activated, the body is logged as a further, separate line rather than merged into those
 two: the response body is only available if/when the calling code actually reads the response entity, which
 may happen after (or not at all after) the `Called ...` line, so there is no single point to merge them into,
