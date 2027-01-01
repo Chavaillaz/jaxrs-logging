@@ -263,6 +263,9 @@ public final class LoggedFeatureConfiguration {
         /**
          * Sets the name of the MDC entry of the given field, to align it with other applications or with the
          * schema the logs are shipped to. Defaults to {@link LoggedField#getDefaultName()}.
+         * <p>
+         * A {@link LoggedClientFeature} reads the request identifier it propagates from there: give it the new name of
+         * {@link LoggedField#REQUEST_ID} too, with {@link LoggedClientFeature.Builder#requestIdKey(String)}.
          *
          * @param field The field to name
          * @param name  The name of its MDC entry
