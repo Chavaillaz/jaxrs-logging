@@ -213,10 +213,27 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
      * @param requestContext The context of the request received
      */
     private void putMdcFromRequest(Setup setup, RequestState state, @Nullable String requestId, ContainerRequestContext requestContext) {
-        setup.describer().describe(requestContext, method.resource(), requestId, (field, value) -> {
+        setup.describer().describe(requestContext, method.resource(), requestId, () -> queryParametersOf(requestContext), (field, value) -> {
             state.describe(field, value);
             setup.mdc().put(field, value);
         });
+    }
+
+    /**
+     * Gets the query parameters of the given request, none if the container fails to read them: RESTEasy parses the
+     * whole URI first, and refuses the brackets browsers send as they are in a path ({@code /files/report[1].pdf}).
+     *
+     * @param requestContext The context of the request received
+     * @return The query parameters of the request, by name
+     */
+    private static Map<String, List<String>> queryParametersOf(ContainerRequestContext requestContext) {
+        try {
+            return requestContext.getUriInfo().getQueryParameters();
+        } catch (RuntimeException e) {
+            // Without its message, which quotes the URI along with the credentials it carries
+            log.error("Unable to read the query parameters of the request, they are left out of the logs ({})", e.getClass().getName());
+            return Map.of();
+        }
     }
 
     /**
@@ -229,7 +246,7 @@ final class MethodFilter implements ContainerRequestFilter, ContainerResponseFil
     private static Map<String, List<String>> parameters(ContainerRequestContext requestContext, MappingType type) {
         return switch (type) {
             case PATH -> requestContext.getUriInfo().getPathParameters();
-            case QUERY -> requestContext.getUriInfo().getQueryParameters();
+            case QUERY -> queryParametersOf(requestContext);
             case HEADER -> requestContext.getHeaders();
         };
     }

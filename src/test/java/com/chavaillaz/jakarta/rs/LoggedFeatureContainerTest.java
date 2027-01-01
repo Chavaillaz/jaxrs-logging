@@ -11,6 +11,7 @@ import static com.chavaillaz.jakarta.rs.LoggedField.REQUEST_URI;
 import static com.chavaillaz.jakarta.rs.LoggedField.RESPONSE_STATUS;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.HEADER;
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
+import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.QUERY;
 import static com.chavaillaz.jakarta.rs.RequestState.START_PROPERTY;
 import static jakarta.ws.rs.RuntimeType.SERVER;
 import static jakarta.ws.rs.core.MediaType.SERVER_SENT_EVENTS;
@@ -27,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 
 import jakarta.annotation.Priority;
 import jakarta.ws.rs.ConstrainedTo;
@@ -89,6 +92,7 @@ import org.jboss.resteasy.core.SynchronousExecutionContext;
 import org.jboss.resteasy.mock.MockDispatcherFactory;
 import org.jboss.resteasy.mock.MockHttpRequest;
 import org.jboss.resteasy.mock.MockHttpResponse;
+import org.jboss.resteasy.specimpl.ResteasyUriInfo;
 import org.jboss.resteasy.spi.Dispatcher;
 import org.jboss.resteasy.spi.ResteasyProviderFactory;
 import org.junit.jupiter.api.BeforeEach;
@@ -603,6 +607,31 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         assertEquals("Received POST /reset/***/steps/2" + LF + "hello", received().getMessage().getFormattedMessage());
         assertTrue(processed().getMessage().getFormattedMessage().startsWith("Processed POST /reset/***/steps/2 with status 200"));
         assertEquals("/reset/***/steps/2", processed().getContextData().getValue("request-uri"));
+    }
+
+    @Test
+    @DisplayName("Check a request whose query the container fails to read is logged without it, and without the URI the failure quotes")
+    void checkUnreadableQueryNotLogged() throws Exception {
+        // Given: brackets a browser sends as they are in a path, which RESTEasy only refuses once asked for the query
+        Dispatcher serving = dispatcherWith(LoggedFeatureConfiguration.defaults(), FilesResource.class);
+        MockHttpRequest request = spy(MockHttpRequest.get("/files"));
+        doReturn(new ResteasyUriInfo("http://localhost/files/report[1].pdf?access_token=secret", "")).when(request).getUri();
+
+        // When
+        MockHttpResponse response = invoke(serving, request);
+
+        // Then
+        assertEquals("file report[1].pdf", response.getContentAsString());
+        assertTrue(processed().getMessage().getFormattedMessage().startsWith("Processed GET /files/report[1].pdf with status 200"));
+        assertEquals("report[1].pdf", processed().getContextData().getValue("file"));
+        assertEquals("FilesResource", processed().getContextData().getValue("resource-class"));
+        assertNull(processed().getContextData().getValue("request-parameters"));
+        // The failure tells which request it is about
+        assertEquals("/files/report[1].pdf", listAppender.findFirstMessage("Unable to read the query").getContextData().getValue("request-uri"));
+        listAppender.getMessages().forEach(event -> {
+            assertFalse(event.getMessage().getFormattedMessage().contains("secret"));
+            assertNull(event.getThrown());
+        });
     }
 
     @Test
@@ -1232,6 +1261,19 @@ class LoggedFeatureContainerTest extends AbstractFilterTest {
         @Produces(TEXT_PLAIN)
         public File get() {
             return file;
+        }
+
+    }
+
+    @Path("/files/{name}")
+    @LoggedMapping(type = QUERY, mdcKey = "version", paramNames = "version")
+    @LoggedMapping(type = PATH, mdcKey = "file", paramNames = "name")
+    public static class FilesResource {
+
+        @GET
+        @Produces(TEXT_PLAIN)
+        public String get(@PathParam("name") String name) {
+            return "file " + name;
         }
 
     }

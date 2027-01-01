@@ -68,7 +68,8 @@ class RequestDescriberTest {
 
     Map<LoggedField, String> describe(String method, String uri, ResourceInfo resource) throws Exception {
         Map<LoggedField, String> fields = new EnumMap<>(LoggedField.class);
-        describer.describe(new PreMatchContainerRequestContext(MockHttpRequest.create(method, uri)), resource, "abc-123", fields::put);
+        ContainerRequestContext request = new PreMatchContainerRequestContext(MockHttpRequest.create(method, uri));
+        describer.describe(request, resource, "abc-123", request.getUriInfo()::getQueryParameters, fields::put);
         return fields;
     }
 
@@ -102,14 +103,13 @@ class RequestDescriberTest {
         // Given: the path relative to the base URI as Jersey gives it, without the slash RESTEasy starts it with
         UriInfo uriInfo = mock(UriInfo.class);
         doReturn(path).when(uriInfo).getPath();
-        doReturn(new MultivaluedHashMap<>()).when(uriInfo).getQueryParameters();
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         doReturn(uriInfo).when(request).getUriInfo();
         doReturn("GET").when(request).getMethod();
         Map<LoggedField, String> fields = new EnumMap<>(LoggedField.class);
 
         // When
-        describer.describe(request, resource(null, null), "abc-123", fields::put);
+        describer.describe(request, resource(null, null), "abc-123", Map::of, fields::put);
 
         // Then
         assertEquals(described, fields.get(REQUEST_URI));
@@ -128,12 +128,11 @@ class RequestDescriberTest {
         UriInfo uriInfo = mock(UriInfo.class);
         doReturn(path).when(uriInfo).getPath();
         doReturn(pathParameters).when(uriInfo).getPathParameters();
-        doReturn(new MultivaluedHashMap<>()).when(uriInfo).getQueryParameters();
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         doReturn(uriInfo).when(request).getUriInfo();
         Map<LoggedField, String> fields = new EnumMap<>(LoggedField.class);
         new RequestDescriber((type, name) -> type == PATH && name.startsWith("secret"))
-                .describe(request, resource(null, null), "abc-123", fields::put);
+                .describe(request, resource(null, null), "abc-123", Map::of, fields::put);
         return fields.get(REQUEST_URI);
     }
 
@@ -226,7 +225,7 @@ class RequestDescriberTest {
         Map<LoggedField, String> fields = new EnumMap<>(LoggedField.class);
 
         pathOnly.describe(new PreMatchContainerRequestContext(MockHttpRequest.get("/list;code=SECRET?code=1")),
-                resource(null, null), "abc-123", fields::put);
+                resource(null, null), "abc-123", () -> Map.of("code", List.of("1")), fields::put);
 
         assertEquals("/list;code=***", fields.get(REQUEST_URI));
         assertEquals("code=1", fields.get(REQUEST_PARAMETERS));
