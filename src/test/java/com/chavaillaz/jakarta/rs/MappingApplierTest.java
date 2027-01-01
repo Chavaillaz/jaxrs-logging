@@ -69,6 +69,10 @@ class MappingApplierTest {
         @LoggedMapping(type = HEADER, mdcKey = "tenant", paramNames = "X-Tenant")
         void overlapping();
 
+        @LoggedMapping(type = PATH, mdcKey = "article", paramNames = "id")
+        @LoggedMapping(type = PATH, auto = true, mdcPrefix = "path-")
+        void located();
+
     }
 
     static List<LoggedMapping> mappingsOf(String method) throws Exception {
@@ -154,6 +158,24 @@ class MappingApplierTest {
     void checkMappedParametersSanitized() throws Exception {
         assertEquals(Map.of("query-a b", "x y"), apply("automatic", QUERY, Map.of("a\nb", List.of("x\u2028y"))));
         assertEquals(Map.of("topic", "forged  line"), apply("explicit", QUERY, Map.of("topic", List.of("forged\r\nline"))));
+    }
+
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            12;password=secret,         12;password=***
+            12;v=1;password=secret,     12;v=1;password=***
+            12;password=sec/ret;v=1,    12;password=***
+            12;password=sec;ret,        12;password=***
+            12;v=1,                     12;v=1
+            """)
+    @DisplayName("Check a path value is masked from the first sensitive matrix parameter Apache CXF leaves in it")
+    void checkSensitiveMatrixParameterMasked(String value, String expected) throws Exception {
+        List<String> values = List.of(value);
+
+        assertEquals(Map.of("article", expected, "path-section", expected),
+                apply("located", PATH, Map.of("id", values, "section", values)));
+        // Only a path has matrix parameters
+        assertEquals(Map.of("topic", value), apply("explicit", QUERY, Map.of("topic", values)));
     }
 
     @Test

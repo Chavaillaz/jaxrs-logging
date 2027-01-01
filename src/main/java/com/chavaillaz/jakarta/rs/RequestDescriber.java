@@ -69,7 +69,7 @@ final class RequestDescriber {
      * Matrix parameter of a path, its value ending with the segment it belongs to or where another parameter
      * starts.
      */
-    private static final Pattern MATRIX_PARAMETER = Pattern.compile(";([^;/=]*)=([^;/]*)");
+    static final Pattern MATRIX_PARAMETER = Pattern.compile(";([^;/=]*)=([^;/]*)");
 
     /**
      * All the matrix parameters of a segment of a path.
