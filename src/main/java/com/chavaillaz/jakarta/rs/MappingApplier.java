@@ -1,6 +1,10 @@
 package com.chavaillaz.jakarta.rs;
 
 import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.HEADER;
+import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.PATH;
+import static com.chavaillaz.jakarta.rs.LoggedMapping.MappingType.QUERY;
+import static com.chavaillaz.jakarta.rs.RequestDescriber.MATRIX_PARAMETER;
+import static com.chavaillaz.jakarta.rs.filter.MaskingBodyFilter.DEFAULT_MASK;
 import static com.chavaillaz.jakarta.rs.internal.Sanitizer.sanitize;
 import static java.lang.String.CASE_INSENSITIVE_ORDER;
 import static java.util.Comparator.comparing;
@@ -19,6 +23,7 @@ import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
 
 import org.jspecify.annotations.Nullable;
 
@@ -146,11 +151,11 @@ final class MappingApplier {
      * @param parameters The parameters of the request of the type of the mapping, by name
      * @return The value of the parameter, {@code null} if the request has none of those named
      */
-    private static @Nullable String valueOf(LoggedMapping mapping, Map<String, List<String>> parameters) {
+    private @Nullable String valueOf(LoggedMapping mapping, Map<String, List<String>> parameters) {
         for (String name : mapping.paramNames()) {
             List<String> values = parameters.get(name);
             if (values != null && !values.isEmpty()) {
-                return sanitize(values.getFirst());
+                return render(mapping.type(), values.getFirst());
             }
         }
         return null;
@@ -185,9 +190,32 @@ final class MappingApplier {
             }
             String key = mapping.mdcPrefix() + sanitizedName;
             if (!explicitKeys.contains(key) && !taken.test(key)) {
-                output.accept(key, sanitize(values.getFirst()));
+                output.accept(key, render(mapping.type(), values.getFirst()));
             }
         }
+    }
+
+    /**
+     * Renders the given value of a parameter, made fit to be logged. Apache CXF leaves the matrix parameters of a
+     * segment in the value of a path parameter, the {@code ;jsessionid=...} a servlet container adds for instance: the
+     * value is masked from the first sensitive one on.
+     *
+     * @param type  The type of the parameter
+     * @param value The value of the parameter, {@code null} for one sent without a value to Apache CXF
+     * @return The value to put in MDC
+     */
+    private @Nullable String render(MappingType type, @Nullable String value) {
+        if (type == PATH && value != null) {
+            Matcher parameter = MATRIX_PARAMETER.matcher(value);
+            while (parameter.find()) {
+                String name = parameter.group(1);
+                if (sensitive.test(QUERY, name) || sensitive.test(PATH, name)) {
+                    // Decoded, one the credential holds reads as its end: it may go on until the end of the value
+                    return sanitize(value.substring(0, parameter.start(2)) + DEFAULT_MASK);
+                }
+            }
+        }
+        return sanitize(value);
     }
 
 }

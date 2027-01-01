@@ -352,8 +352,9 @@ public final class LoggedFeatureConfiguration {
          * and {@link LoggedField#REQUEST_URI} the one of a path parameter, as do the lines showing that path. An
          * explicit mapping naming a parameter is a deliberate decision, left alone.
          * <p>
-         * A matrix parameter ({@code ;name=value}) is masked in the path when a query or a path parameter of its
-         * name would be. So is any parameter the predicate fails for.
+         * A matrix parameter ({@code ;name=value}) is masked when a query or a path parameter of its name would be,
+         * in the path as in the mapped value of the path parameter Apache CXF leaves it in. So is any parameter the
+         * predicate fails for.
          * <p>
          * Defaults to {@link #isCredential(MappingType, String)}, to compose with for an application knowing
          * its own, for example to also mask a query parameter carrying the code of an OAuth flow, and the token
