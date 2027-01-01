@@ -175,7 +175,7 @@ Additional logging features can be activated with `@LoggedBody`, inside `@Logged
 @Logged(@LoggedBody(value = {LOG, MDC}, filters = YourBodyFilter.class, limit = 10_000))
 ```
 
-* **value**: Types of body logging to activate
+* **value**: Types of body logging to activate, none by default, which logs no body
     * `LOG`: Logging the body in a new log line (`Received [method] [URI] [body]` for the request,
       appended to `Processed ...` for the response)
     * `MDC`: Logging the body as MDC only, included in the `Processed ...` log line
@@ -201,7 +201,7 @@ A configuration applying to a single direction wins over one applying to both, a
 as one another, the first one declared wins.
 
 `@LoggedBody` and `@LoggedMapping` activate the logging too, as they configure it: a method declaring a single
-`@LoggedBody`, or several, has its requests logged, bodies included, without any `@Logged`.
+`@LoggedBody(LOG)`, or several, has its requests logged, bodies included, without any `@Logged`.
 
 A captured body is buffered in memory, which is why `limit` defaults to 64 KiB: enough for the payloads of most
 APIs, while a large (or client-controlled) one costs no more than that, in memory and in the logs. A body cut
