@@ -557,7 +557,10 @@ service as `X-Request-ID`, so a service calling another service exposing its own
 single, correlated identifier across both sides of the call. A downstream service reading its identifier from
 another header (`requestIdHeader` of its configuration) is given it there by the `requestIdHeader` of the client
 builder. A call made outside of a request, by a scheduled task for instance, is given a random identifier,
-which the lines logging the call carry as well.
+which the lines logging the call carry as well. So is any call whose identifier is not in MDC under the
+`requestIdKey` of that builder (`request-id` by default): an application renaming its entry
+(`fieldName(REQUEST_ID, ...)`) gives the new name there too, and one leaving it out (`withoutField(REQUEST_ID)`)
+loses the correlation.
 
 Unlike `@Logged`, which is resolved per resource method from annotations, `LoggedClientFeature` has no resource
 method to attach annotations to: an instance is configured once through its builder and applies to every call
@@ -709,7 +712,8 @@ with `LoggedFeatureConfiguration.builder()`:
 
 * **fieldName** / **withoutField**: Renames the MDC entry of a field, for example to align it with other
   applications or with the schema of whatever the logs are shipped to, or leaves the field out of MDC altogether
-  (the `Received ...` and `Processed ...` lines show it all the same).
+  (the `Received ...` and `Processed ...` lines show it all the same). The [client feature](#client-calls) reads the
+  request identifier there: it has to be given the new name too, and finds none once the field is left out.
 * **requestIdHeader**: Header the request identifier is read from and returned in (`X-Request-ID` by default).
 * **requestId**: How the request identifier is obtained, for example to always generate it server-side
   when the callers are untrusted, or to read the one a servlet filter put in MDC, which the entry of the library
