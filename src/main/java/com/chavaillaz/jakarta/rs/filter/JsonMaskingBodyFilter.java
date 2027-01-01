@@ -64,7 +64,12 @@ public class JsonMaskingBodyFilter extends MaskingBodyFilter {
         String names = properties.stream()
                 .map(JsonMaskingBodyFilter::inAnySpelling)
                 .collect(joining("|"));
-        return Pattern.compile("\"(?:" + names + ")\"\\s*:\\s*(" + SCALAR + ")", DOTALL);
+        // Looked at first, as every string of a body is tried against every spelling of every name otherwise
+        String beginnings = properties.stream()
+                .map(name -> quote(name.isEmpty() ? "\"" : Character.toString(name.codePointAt(0))))
+                .distinct()
+                .collect(joining("", "[", "\\\\]"));
+        return Pattern.compile("\"(?=" + beginnings + ")(?:" + names + ")\"\\s*:\\s*(" + SCALAR + ")", DOTALL);
     }
 
     /**

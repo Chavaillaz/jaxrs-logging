@@ -144,6 +144,16 @@ class MaskingBodyFilterTest {
             assertEquals(body, filter(filter, body));
         }
 
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"^a", "]b", "-c", "&&d", "\\\\e", "\uD83D\uDD11f", "\\ud83d\\uDD11f", "\\u005eg", ""})
+        @DisplayName("Check a property is masked whichever character its name starts with")
+        void checkNameStartingWithAnyCharacterMasked(String name) {
+            LoggedBodyFilter filter = new JsonMaskingBodyFilter("^a", "]b", "-c", "&&d", "\\e", "\uD83D\uDD11f", "^g", "");
+
+            assertEquals("{\"user\":\"jane\",\"" + name + "\":\"***\"}",
+                    filter(filter, "{\"user\":\"jane\",\"" + name + "\":\"hunter2\"}"));
+        }
+
         @Test
         @DisplayName("Check a body without any masked property is returned untouched")
         void checkUnaffectedBodyUntouched() {
